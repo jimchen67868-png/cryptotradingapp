@@ -38,7 +38,6 @@ class MainActivity : Activity() {
             box.addView(Button(this).apply { text = label; setOnClickListener { onTap() } })
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
-        val key = field("0x API key", "key", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         fun picker(label: String) = Spinner(this).apply {
             box.addView(TextView(this@MainActivity).apply { text = label })
             box.addView(this)
@@ -60,6 +59,7 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+        val key = field("Your 0x API key (dashboard.0x.org)", "key", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
         val stop = field("Stop-loss", "stop", number)
