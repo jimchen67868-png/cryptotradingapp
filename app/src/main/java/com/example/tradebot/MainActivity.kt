@@ -8,14 +8,16 @@ import android.widget.*
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private val prefs by lazy { getSharedPreferences("bot", MODE_PRIVATE) }
+    private val app by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val prefs by lazy { getSharedPreferences(botFile(app.getInt("slot", 0)), MODE_PRIVATE) }
+    private val isOn get() = BotService.running && prefs.getBoolean("on", false)
     private lateinit var status: TextView
 
     private val refresh = object : Runnable {
         override fun run() {
             status.text = buildString {
                 appendLine("PAPER TRADING")
-                appendLine(if (BotService.running) "Bot running" else "Bot stopped")
+                appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
                 val p = pairOf(prefs)
                 appendLine("Cash: %.4f %s".format(prefs.getFloat(p.moneyKey, p.money.start), p.money.name))
@@ -37,6 +39,21 @@ class MainActivity : Activity() {
         fun button(label: String, onTap: () -> Unit) =
             box.addView(Button(this).apply { text = label; setOnClickListener { onTap() } })
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+
+        box.addView(Button(this).apply {
+            isAllCaps = false
+            text = "Bot ${app.getInt("slot", 0) + 1} ▼  (tap to switch)"
+            setOnClickListener {
+                val names = Array(BOTS) {
+                    val on = BotService.running && getSharedPreferences(botFile(it), MODE_PRIVATE).getBoolean("on", false)
+                    "Bot ${it + 1}" + if (on) " (running)" else ""
+                }
+                android.app.AlertDialog.Builder(this@MainActivity).setItems(names) { _, i ->
+                    app.edit().putInt("slot", i).apply()
+                    recreate()
+                }.show()
+            }
+        })
 
         // Buttons with a choice list: each one always shows what is selected.
         var chain = prefs.getInt("chain", 0)
@@ -78,7 +95,7 @@ class MainActivity : Activity() {
                 return false
             }
             if ((chain != prefs.getInt("chain", 0) || money != prefs.getInt("money", 0) || asset != prefs.getInt("asset", 1)) &&
-                (BotService.running || prefs.getString("eth", "0")!!.toDouble() > 0)) {
+                (isOn || prefs.getString("eth", "0")!!.toDouble() > 0)) {
                 Toast.makeText(this, "Stop the bot and sell before changing coins", Toast.LENGTH_LONG).show()
                 return false
             }
@@ -94,8 +111,20 @@ class MainActivity : Activity() {
             return ok
         }
         button("Save") { save() }
-        button("Start bot") { if (save()) startForegroundService(Intent(this, BotService::class.java)) }
-        button("Stop bot") { BotService.running = false; stopService(Intent(this, BotService::class.java)) }
+        button("Start bot") {
+            if (save()) {
+                prefs.edit().putBoolean("on", true).apply()
+                startForegroundService(Intent(this, BotService::class.java))
+            }
+        }
+        button("Stop bot") {
+            prefs.edit().putBoolean("on", false).apply()
+            // Keep the service while any other bot is on.
+            if ((0 until BOTS).none { getSharedPreferences(botFile(it), MODE_PRIVATE).getBoolean("on", false) }) {
+                BotService.running = false
+                stopService(Intent(this, BotService::class.java))
+            }
+        }
         button("Pause buying") { prefs.edit().putBoolean("paused", true).apply() }
         button("Resume buying") { prefs.edit().putBoolean("paused", false).apply() }
         status = TextView(this).apply { textSize = 16f; box.addView(this) }

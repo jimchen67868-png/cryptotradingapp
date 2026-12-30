@@ -49,11 +49,16 @@ fun pairOf(prefs: android.content.SharedPreferences): Pair2 {
     return Pair2(chain, chain.coins[prefs.getInt("asset", 1)], chain.coins[prefs.getInt("money", 0)])
 }
 
+const val BOTS = 3
+// Bot 1 keeps the old name, so its settings and balance survive the update.
+fun botFile(slot: Int) = if (slot == 0) "bot" else "bot$slot"
+
 class BotService : Service() {
     companion object { @Volatile var running = false }
     private var worker: Thread? = null
     private var lock: PowerManager.WakeLock? = null
-    private val prefs by lazy { getSharedPreferences("bot", MODE_PRIVATE) }
+    // The bot being checked right now. Only the worker thread changes it.
+    private lateinit var prefs: android.content.SharedPreferences
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -69,8 +74,12 @@ class BotService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tradebot:bot").apply { acquire() }
             worker = thread {
                 while (running) {
-                    try { tick() } catch (e: InterruptedException) { break }
-                    catch (e: Exception) { note("Error: ${e.message}") }
+                    for (slot in 0 until BOTS) {
+                        if (!running) break
+                        prefs = getSharedPreferences(botFile(slot), MODE_PRIVATE)
+                        if (!prefs.getBoolean("on", false)) continue
+                        try { tick() } catch (e: Exception) { note("Error: ${e.message}") }
+                    }
                     try { Thread.sleep(30_000) } catch (e: InterruptedException) { break }
                 }
             }
