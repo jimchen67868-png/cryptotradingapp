@@ -117,7 +117,7 @@ class BotService : Service() {
         val pair = pairOf(prefs)
         val buyBelow = prefs.getString("buy", "")!!.toDouble()
         val sellAbove = prefs.getString("sell", "")!!.toDouble()
-        val stopLoss = prefs.getString("stop", "")!!.toDouble()
+        val stopLoss = prefs.getString("stop", "")!!.toDoubleOrNull() ?: 0.0 // blank = none
         var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
         var eth = prefs.getString("eth", "0")!!.toDouble()
         var cost = prefs.getFloat("cost", 0f).toDouble()

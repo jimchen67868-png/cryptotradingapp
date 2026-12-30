@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         labels()
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
-        val stop = field("Stop-loss", "stop", number)
+        val stop = field("Stop-loss (optional)", "stop", number)
 
         val maxGas = field("Max gas per trade, in first coin (blank = no limit)", "maxgas", number)
 
@@ -84,11 +84,12 @@ class MainActivity : Activity() {
             }
             val b = buy.text.toString().toDoubleOrNull()
             val s = sell.text.toString().toDoubleOrNull()
-            val l = stop.text.toString().toDoubleOrNull()
-            val ok = b != null && s != null && l != null && l > 0 && l < b && b < s
+            val stopText = stop.text.toString()
+            val l = if (stopText.isBlank()) 0.0 else stopText.toDoubleOrNull()
+            val ok = b != null && s != null && l != null && (stopText.isBlank() || l > 0) && l < b && b < s
             if (ok) prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).putString("buy", "$b")
-                .putString("sell", "$s").putString("stop", "$l").putString("maxgas", limit).apply()
-            Toast.makeText(this, if (ok) "Saved" else "Need stop-loss < buy < sell",
+                .putString("sell", "$s").putString("stop", stopText).putString("maxgas", limit).apply()
+            Toast.makeText(this, if (ok) "Saved" else "Need buy < sell, and any stop-loss below buy",
                 Toast.LENGTH_SHORT).show()
             return ok
         }
