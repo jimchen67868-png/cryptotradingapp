@@ -126,6 +126,9 @@ class BotService : Service() {
         val today = LocalDate.now(ZoneOffset.UTC).toString()
         var dayPnl = if (prefs.getString("day_${pair.moneyKey}", "") == today) prefs.getFloat("pnl_${pair.moneyKey}", 0f).toDouble() else 0.0
 
+        // Blank means no limit.
+        val maxGas = prefs.getString("maxgas", "")!!.toDoubleOrNull() ?: Double.MAX_VALUE
+
         if (eth == 0.0) {
             val (amount, fee) = quote(pair.chain, pair.money.address, pair.coin.address, pair.money.size * pair.money.unit)
             val got = amount / pair.coin.unit
@@ -134,8 +137,11 @@ class BotService : Service() {
             note("${pair.coin.name} buy price %.4f ${pair.money.name}".format(price))
             if (!prefs.getBoolean("paused", false) && price <= buyBelow && price > stopLoss &&
                 dayPnl > -pair.money.maxLoss && cash >= pair.money.size + gas) {
+                if (gas > maxGas) note("Buy skipped: gas %.6f over limit".format(gas))
+                else {
                 cash -= pair.money.size + gas; eth = got; cost = pair.money.size + gas
                 note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f ${pair.money.name}".format(got, gas))
+                }
             }
         } else {
             val (amount, fee) = quote(pair.chain, pair.coin.address, pair.money.address, eth * pair.coin.unit)
@@ -143,7 +149,10 @@ class BotService : Service() {
             val price = value / eth
             val gas = gasCost(pair, fee, price)
             note("${pair.coin.name} sell price %.4f ${pair.money.name}".format(price))
-            if (price >= sellAbove || price <= stopLoss) {
+            // The limit never blocks a stop-loss.
+            if (price > stopLoss && price >= sellAbove && gas > maxGas) {
+                note("Sell skipped: gas %.6f over limit".format(gas))
+            } else if (price >= sellAbove || price <= stopLoss) {
                 cash += value - gas; dayPnl += value - gas - cost
                 note("PAPER SELL, gas %.6f, profit/loss %.6f ${pair.money.name}".format(gas, value - gas - cost))
                 eth = 0.0; cost = 0.0

@@ -64,7 +64,14 @@ class MainActivity : Activity() {
         val sell = field("Sell at or above", "sell", number)
         val stop = field("Stop-loss", "stop", number)
 
+        val maxGas = field("Max gas per trade, in first coin (blank = no limit)", "maxgas", number)
+
         fun save(): Boolean {
+            val limit = maxGas.text.toString()
+            if (limit.isNotBlank() && (limit.toDoubleOrNull() ?: 0.0) <= 0) {
+                Toast.makeText(this, "Gas limit must be a positive number", Toast.LENGTH_SHORT).show()
+                return false
+            }
             val chain = chainPick.selectedItemPosition
             val money = moneyPick.selectedItemPosition
             val asset = assetPick.selectedItemPosition
@@ -82,7 +89,7 @@ class MainActivity : Activity() {
             val l = stop.text.toString().toDoubleOrNull()
             val ok = key.text.isNotBlank() && b != null && s != null && l != null && l > 0 && l < b && b < s
             if (ok) prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).putString("key", key.text.toString().trim()).putString("buy", "$b")
-                .putString("sell", "$s").putString("stop", "$l").apply()
+                .putString("sell", "$s").putString("stop", "$l").putString("maxgas", limit).apply()
             Toast.makeText(this, if (ok) "Saved" else "Need a key and stop-loss < buy < sell",
                 Toast.LENGTH_SHORT).show()
             return ok
