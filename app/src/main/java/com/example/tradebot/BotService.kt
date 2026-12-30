@@ -53,6 +53,27 @@ const val BOTS = 3
 // Bot 1 keeps the old name, so its settings and balance survive the update.
 fun botFile(slot: Int) = if (slot == 0) "bot" else "bot$slot"
 
+// Settings and holdings are stored per blockchain, first coin and second coin.
+fun Pair2.k(name: String) = "${name}_${chain.id}_${money.name}_${coin.name}"
+fun held(p: android.content.SharedPreferences, pair: Pair2) = p.getString(pair.k("eth"), "0")!!.toDouble()
+
+// Every second coin that can go with this bot's blockchain and first coin.
+fun pairsOf(p: android.content.SharedPreferences): List<Pair2> {
+    val now = pairOf(p)
+    return now.chain.coins.filter { it != now.money }.map { Pair2(now.chain, it, now.money) }
+}
+
+// Moves settings and any open trade saved by the one-coin version.
+fun migrate(p: android.content.SharedPreferences) {
+    if (!p.contains("buy")) return
+    val pair = pairOf(p)
+    val e = p.edit()
+    for (n in listOf("buy", "sell", "stop", "eth")) e.putString(pair.k(n), p.getString(n, if (n == "eth") "0" else ""))
+    e.putFloat(pair.k("cost"), p.getFloat("cost", 0f)).putBoolean(pair.k("watch"), true)
+    for (n in listOf("buy", "sell", "stop", "eth", "cost")) e.remove(n)
+    e.apply()
+}
+
 class BotService : Service() {
     companion object { @Volatile var running = false }
     private var worker: Thread? = null
@@ -75,10 +96,16 @@ class BotService : Service() {
             worker = thread {
                 while (running) {
                     for (slot in 0 until BOTS) {
-                        if (!running) break
                         prefs = getSharedPreferences(botFile(slot), MODE_PRIVATE)
                         if (!prefs.getBoolean("on", false)) continue
-                        try { tick() } catch (e: Exception) { note("Error: ${e.message}") }
+                        migrate(prefs)
+                        for (pair in pairsOf(prefs)) {
+                            if (!running) break
+                            if (!prefs.getBoolean(pair.k("watch"), false) && held(prefs, pair) == 0.0) continue
+                            try { tick(pair); Thread.sleep(500) } // stay under the rate limit
+                            catch (e: InterruptedException) { running = false }
+                            catch (e: Exception) { note("${pair.coin.name} error: ${e.message}") }
+                        }
                     }
                     try { Thread.sleep(30_000) } catch (e: InterruptedException) { break }
                 }
@@ -95,19 +122,20 @@ class BotService : Service() {
 
     private fun note(msg: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val old = prefs.getString("log", "")!!.lines().take(29)
+        val old = prefs.getString("log", "")!!.lines().take(49)
         prefs.edit().putString("log", (listOf("$time $msg") + old).joinToString("\n")).apply()
     }
 
     private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
         val c = URL(BuildConfig.PROXY_URL + "/swap/allowance-holder/price?chainId=${chain.id}" +
-            "&sellToken=$sell&buyToken=$buy&sellAmount=${java.math.BigDecimal(amount).toBigInteger()}").openConnection() as HttpURLConnection
+            "&sellToken=$sell&buyToken=$buy&sellAmount=${java.math.BigDecimal(amount).toBigInteger()}")
+            .openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = 10_000
         if (c.responseCode != 200) throw Exception("0x error ${c.responseCode}")
         val j = JSONObject(c.inputStream.bufferedReader().readText())
         if (!j.optBoolean("liquidityAvailable")) throw Exception("No liquidity")
-        // Estimated network fee, in ETH. Refuse to trade without it.
+        // Estimated network fee in the gas coin. Refuse to trade without it.
         val fee = j.getString("totalNetworkFee").toDouble() / 1e18
         return j.getString("buyAmount").toDouble() to fee
     }
@@ -122,50 +150,50 @@ class BotService : Service() {
         }
     }
 
-    private fun tick() {
-        val pair = pairOf(prefs)
-        val buyBelow = prefs.getString("buy", "")!!.toDouble()
-        val sellAbove = prefs.getString("sell", "")!!.toDouble()
-        val stopLoss = prefs.getString("stop", "")!!.toDoubleOrNull() ?: 0.0 // blank = none
-        var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
-        var eth = prefs.getString("eth", "0")!!.toDouble()
-        var cost = prefs.getFloat("cost", 0f).toDouble()
-        val today = LocalDate.now(ZoneOffset.UTC).toString()
-        var dayPnl = if (prefs.getString("day_${pair.moneyKey}", "") == today) prefs.getFloat("pnl_${pair.moneyKey}", 0f).toDouble() else 0.0
-
-        // Blank means no limit.
+    private fun tick(pair: Pair2) {
+        val buyBelow = prefs.getString(pair.k("buy"), "")!!.toDouble()
+        val sellAbove = prefs.getString(pair.k("sell"), "")!!.toDouble()
+        val stopLoss = prefs.getString(pair.k("stop"), "")!!.toDoubleOrNull() ?: 0.0 // blank = none
         val maxGas = prefs.getString("maxgas", "")!!.toDoubleOrNull() ?: Double.MAX_VALUE
+        var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
+        var amountHeld = held(prefs, pair)
+        var cost = prefs.getFloat(pair.k("cost"), 0f).toDouble()
+        val today = LocalDate.now(ZoneOffset.UTC).toString()
+        var dayPnl = if (prefs.getString("day_${pair.moneyKey}", "") == today)
+            prefs.getFloat("pnl_${pair.moneyKey}", 0f).toDouble() else 0.0
+        val money = pair.money.name
 
-        if (eth == 0.0) {
+        if (amountHeld == 0.0) {
             val (amount, fee) = quote(pair.chain, pair.money.address, pair.coin.address, pair.money.size * pair.money.unit)
             val got = amount / pair.coin.unit
             val price = pair.money.size / got
             val gas = gasCost(pair, fee, price)
-            note("${pair.coin.name} buy price %.4f ${pair.money.name}".format(price))
+            note("${pair.coin.name} buy price %.4f $money".format(price))
             if (!prefs.getBoolean("paused", false) && price <= buyBelow && price > stopLoss &&
                 dayPnl > -pair.money.maxLoss && cash >= pair.money.size + gas) {
-                if (gas > maxGas) note("Buy skipped: gas %.6f over limit".format(gas))
+                if (gas > maxGas) note("${pair.coin.name} buy skipped: gas %.6f over limit".format(gas))
                 else {
-                cash -= pair.money.size + gas; eth = got; cost = pair.money.size + gas
-                note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f ${pair.money.name}".format(got, gas))
+                    cash -= pair.money.size + gas; amountHeld = got; cost = pair.money.size + gas
+                    note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f $money".format(got, gas))
                 }
             }
         } else {
-            val (amount, fee) = quote(pair.chain, pair.coin.address, pair.money.address, eth * pair.coin.unit)
+            val (amount, fee) = quote(pair.chain, pair.coin.address, pair.money.address, amountHeld * pair.coin.unit)
             val value = amount / pair.money.unit
-            val price = value / eth
+            val price = value / amountHeld
             val gas = gasCost(pair, fee, price)
-            note("${pair.coin.name} sell price %.4f ${pair.money.name}".format(price))
-            // The limit never blocks a stop-loss.
+            note("${pair.coin.name} sell price %.4f $money".format(price))
+            // The gas limit never blocks a stop-loss.
             if (price > stopLoss && price >= sellAbove && gas > maxGas) {
-                note("Sell skipped: gas %.6f over limit".format(gas))
+                note("${pair.coin.name} sell skipped: gas %.6f over limit".format(gas))
             } else if (price >= sellAbove || price <= stopLoss) {
                 cash += value - gas; dayPnl += value - gas - cost
-                note("PAPER SELL, gas %.6f, profit/loss %.6f ${pair.money.name}".format(gas, value - gas - cost))
-                eth = 0.0; cost = 0.0
+                note("PAPER SELL ${pair.coin.name}, profit/loss %.6f $money".format(value - gas - cost))
+                amountHeld = 0.0; cost = 0.0
             }
         }
-        prefs.edit().putFloat(pair.moneyKey, cash.toFloat()).putString("eth", eth.toString())
-            .putFloat("cost", cost.toFloat()).putString("day_${pair.moneyKey}", today).putFloat("pnl_${pair.moneyKey}", dayPnl.toFloat()).apply()
+        prefs.edit().putFloat(pair.moneyKey, cash.toFloat()).putString(pair.k("eth"), amountHeld.toString())
+            .putFloat(pair.k("cost"), cost.toFloat()).putString("day_${pair.moneyKey}", today)
+            .putFloat("pnl_${pair.moneyKey}", dayPnl.toFloat()).apply()
     }
 }
