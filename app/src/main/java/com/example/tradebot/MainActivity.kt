@@ -38,27 +38,29 @@ class MainActivity : Activity() {
             box.addView(Button(this).apply { text = label; setOnClickListener { onTap() } })
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
-        fun picker(label: String) = Spinner(this).apply {
-            box.addView(TextView(this@MainActivity).apply { text = label })
-            box.addView(this)
+        // Buttons with a choice list: each one always shows what is selected.
+        var chain = prefs.getInt("chain", 0)
+        var money = prefs.getInt("money", 0)
+        var asset = prefs.getInt("asset", 1)
+        fun picker() = Button(this).apply { isAllCaps = false; box.addView(this) }
+        val chainPick = picker()
+        val moneyPick = picker()
+        val assetPick = picker()
+        fun labels() {
+            chainPick.text = "Blockchain: ${CHAINS[chain].name} ▼"
+            moneyPick.text = "First coin: ${CHAINS[chain].coins[money].name} ▼"
+            assetPick.text = "Second coin: ${CHAINS[chain].coins[asset].name} ▼"
         }
-        fun fill(p: Spinner, names: List<String>, selected: Int) {
-            p.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-            p.setSelection(selected)
+        fun choose(title: String, names: List<String>, onPick: (Int) -> Unit) {
+            android.app.AlertDialog.Builder(this).setTitle(title)
+                .setItems(names.toTypedArray()) { _, i -> onPick(i); labels() }.show()
         }
-        val chainPick = picker("Blockchain")
-        val moneyPick = picker("First coin")
-        val assetPick = picker("Second coin")
-        fill(chainPick, CHAINS.map { it.name }, prefs.getInt("chain", 0))
-        chainPick.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, pos: Int, id: Long) {
-                val saved = pos == prefs.getInt("chain", 0)
-                val names = CHAINS[pos].coins.map { it.name }
-                fill(moneyPick, names, if (saved) prefs.getInt("money", 0) else 0)
-                fill(assetPick, names, if (saved) prefs.getInt("asset", 1) else 1)
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        chainPick.setOnClickListener {
+            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain) { chain = it; money = 0; asset = 1 } }
         }
+        moneyPick.setOnClickListener { choose("First coin", CHAINS[chain].coins.map { it.name }) { money = it } }
+        assetPick.setOnClickListener { choose("Second coin", CHAINS[chain].coins.map { it.name }) { asset = it } }
+        labels()
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
         val stop = field("Stop-loss", "stop", number)
@@ -71,9 +73,6 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Gas limit must be a positive number", Toast.LENGTH_SHORT).show()
                 return false
             }
-            val chain = chainPick.selectedItemPosition
-            val money = moneyPick.selectedItemPosition
-            val asset = assetPick.selectedItemPosition
             if (money == asset) {
                 Toast.makeText(this, "Pick two different coins", Toast.LENGTH_LONG).show()
                 return false
