@@ -37,7 +37,7 @@ class BotService : Service() {
                 while (running) {
                     try { tick() } catch (e: InterruptedException) { break }
                     catch (e: Exception) { note("Error: ${e.message}") }
-                    try { Thread.sleep(30_000) } catch (e: InterruptedException) { break }
+                    try { Thread.sleep(1_000) } catch (e: InterruptedException) { break }
                 }
             }
         }
