@@ -17,8 +17,9 @@ class MainActivity : Activity() {
                 appendLine("PAPER TRADING")
                 appendLine(if (BotService.running) "Bot running" else "Bot stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
-                appendLine("Cash: %.2f USDC".format(prefs.getFloat("usdc", 1000f)))
-                appendLine("Holding: %.6f ETH".format(prefs.getString("eth", "0")!!.toDouble()))
+                val p = pairOf(prefs)
+                appendLine("Cash: %.4f %s".format(prefs.getFloat(p.money.key, p.money.start), p.money.name))
+                appendLine("Holding: %.8f %s".format(prefs.getString("eth", "0")!!.toDouble(), pairOf(prefs).coin.name))
                 appendLine()
                 append(prefs.getString("log", ""))
             }
@@ -38,16 +39,36 @@ class MainActivity : Activity() {
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
         val key = field("0x API key", "key", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        fun picker(label: String, name: String, first: Int) = Spinner(this).apply {
+            box.addView(TextView(this@MainActivity).apply { text = label })
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                COINS.map { it.name })
+            setSelection(prefs.getInt(name, first))
+            box.addView(this)
+        }
+        val moneyPick = picker("First coin", "money", 0)
+        val assetPick = picker("Second coin", "asset", 1)
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
         val stop = field("Stop-loss", "stop", number)
 
         fun save(): Boolean {
+            val money = moneyPick.selectedItemPosition
+            val asset = assetPick.selectedItemPosition
+            if (money == asset) {
+                Toast.makeText(this, "Pick two different coins", Toast.LENGTH_LONG).show()
+                return false
+            }
+            if ((money != prefs.getInt("money", 0) || asset != prefs.getInt("asset", 1)) &&
+                (BotService.running || prefs.getString("eth", "0")!!.toDouble() > 0)) {
+                Toast.makeText(this, "Stop the bot and sell before changing coins", Toast.LENGTH_LONG).show()
+                return false
+            }
             val b = buy.text.toString().toDoubleOrNull()
             val s = sell.text.toString().toDoubleOrNull()
             val l = stop.text.toString().toDoubleOrNull()
             val ok = key.text.isNotBlank() && b != null && s != null && l != null && l > 0 && l < b && b < s
-            if (ok) prefs.edit().putString("key", key.text.toString().trim()).putString("buy", "$b")
+            if (ok) prefs.edit().putInt("money", money).putInt("asset", asset).putString("key", key.text.toString().trim()).putString("buy", "$b")
                 .putString("sell", "$s").putString("stop", "$l").apply()
             Toast.makeText(this, if (ok) "Saved" else "Need a key and stop-loss < buy < sell",
                 Toast.LENGTH_SHORT).show()
