@@ -12,25 +12,42 @@ import java.time.ZoneOffset
 import java.util.*
 import kotlin.concurrent.thread
 
-private const val USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-private const val WETH = "0x4200000000000000000000000000000000000006"
+class Coin(val name: String, val address: String, val decimals: Int, val size: Double, val start: Float) {
+    val unit get() = Math.pow(10.0, decimals.toDouble())
+    val maxLoss get() = size / 5
+}
+// In every chain, coin 1 is the wrapped gas coin (used to price network fees).
+class Chain(val name: String, val id: Int, val coins: List<Coin>)
 
-class Coin(
-    val name: String, val address: String, val unit: Double,
-    val key: String, val size: Double, val start: Float, val maxLoss: Double,
-)
-val COINS = listOf(
-    Coin("USDC", USDC, 1e6, "usdc", 50.0, 1000f, 10.0),
-    Coin("ETH", WETH, 1e18, "weth", 0.03, 1f, 0.005),
-    Coin("cbBTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 1e8, "btc", 0.001, 0.02f, 0.0002),
-    Coin("cbETH", "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22", 1e18, "cbeth", 0.03, 1f, 0.005),
-    Coin("LINK", "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196", 1e18, "link", 5.0, 100f, 1.0),
+val CHAINS = listOf(
+    Chain("Base", 8453, listOf(
+        Coin("USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6, 50.0, 1000f),
+        Coin("ETH", "0x4200000000000000000000000000000000000006", 18, 0.03, 1f),
+        Coin("cbBTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 8, 0.001, 0.02f),
+        Coin("cbETH", "0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22", 18, 0.03, 1f),
+        Coin("LINK", "0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196", 18, 5.0, 100f),
+    )),
+    Chain("Ethereum", 1, listOf(
+        Coin("USDC", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", 6, 500.0, 5000f),
+        Coin("ETH", "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", 18, 0.3, 3f),
+        Coin("WBTC", "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", 8, 0.01, 0.1f),
+    )),
+    Chain("BNB Chain", 56, listOf(
+        Coin("USDC", "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", 18, 50.0, 1000f),
+        Coin("BNB", "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", 18, 0.1, 3f),
+        Coin("BTC (BTCB)", "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c", 18, 0.001, 0.02f),
+        Coin("LTC (pegged)", "0x4338665CBB7B2485A8855A139b75D5e34AB0DB94", 18, 1.0, 20f),
+    )),
 )
 
-// money = first coin (what you hold and count profit in), asset = second coin.
-class Pair2(val coin: Coin, val money: Coin)
-fun pairOf(prefs: android.content.SharedPreferences) =
-    Pair2(COINS[prefs.getInt("asset", 1)], COINS[prefs.getInt("money", 0)])
+// money = first coin (what you hold and count profit in), coin = second coin.
+class Pair2(val chain: Chain, val coin: Coin, val money: Coin) {
+    val moneyKey get() = "${chain.id}_${money.name}"
+}
+fun pairOf(prefs: android.content.SharedPreferences): Pair2 {
+    val chain = CHAINS[prefs.getInt("chain", 0)]
+    return Pair2(chain, chain.coins[prefs.getInt("asset", 1)], chain.coins[prefs.getInt("money", 0)])
+}
 
 class BotService : Service() {
     companion object { @Volatile var running = false }
@@ -73,9 +90,9 @@ class BotService : Service() {
         prefs.edit().putString("log", (listOf("$time $msg") + old).joinToString("\n")).apply()
     }
 
-    private fun quote(sell: String, buy: String, amount: Long): Pair<Double, Double> {
-        val c = URL("https://api.0x.org/swap/allowance-holder/price?chainId=8453" +
-            "&sellToken=$sell&buyToken=$buy&sellAmount=$amount").openConnection() as HttpURLConnection
+    private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
+        val c = URL("https://api.0x.org/swap/allowance-holder/price?chainId=${chain.id}" +
+            "&sellToken=$sell&buyToken=$buy&sellAmount=${java.math.BigDecimal(amount).toBigInteger()}").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = 10_000
         c.setRequestProperty("0x-api-key", prefs.getString("key", ""))
@@ -88,12 +105,14 @@ class BotService : Service() {
         return j.getString("buyAmount").toDouble() to fee
     }
 
-    // Network fee (paid in ETH) converted to the pair's money.
-    // Network fee (paid in ETH) converted to the first coin.
-    private fun gasCost(pair: Pair2, fee: Double, price: Double) = when {
-        pair.money.address == WETH -> fee
-        pair.coin.address == WETH -> fee * price
-        else -> fee * quote(WETH, pair.money.address, 10_000_000_000_000_000L).first / pair.money.unit / 0.01
+    // Network fee (paid in the chain's gas coin) converted to the first coin.
+    private fun gasCost(pair: Pair2, fee: Double, price: Double): Double {
+        val native = pair.chain.coins[1]
+        return when {
+            pair.money == native -> fee
+            pair.coin == native -> fee * price
+            else -> fee * quote(pair.chain, native.address, pair.money.address, 1e16).first / pair.money.unit / 0.01
+        }
     }
 
     private fun tick() {
@@ -101,14 +120,14 @@ class BotService : Service() {
         val buyBelow = prefs.getString("buy", "")!!.toDouble()
         val sellAbove = prefs.getString("sell", "")!!.toDouble()
         val stopLoss = prefs.getString("stop", "")!!.toDouble()
-        var cash = prefs.getFloat(pair.money.key, pair.money.start).toDouble()
+        var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
         var eth = prefs.getString("eth", "0")!!.toDouble()
         var cost = prefs.getFloat("cost", 0f).toDouble()
         val today = LocalDate.now(ZoneOffset.UTC).toString()
-        var dayPnl = if (prefs.getString("day_${pair.money.key}", "") == today) prefs.getFloat("pnl_${pair.money.key}", 0f).toDouble() else 0.0
+        var dayPnl = if (prefs.getString("day_${pair.moneyKey}", "") == today) prefs.getFloat("pnl_${pair.moneyKey}", 0f).toDouble() else 0.0
 
         if (eth == 0.0) {
-            val (amount, fee) = quote(pair.money.address, pair.coin.address, (pair.money.size * pair.money.unit).toLong())
+            val (amount, fee) = quote(pair.chain, pair.money.address, pair.coin.address, pair.money.size * pair.money.unit)
             val got = amount / pair.coin.unit
             val price = pair.money.size / got
             val gas = gasCost(pair, fee, price)
@@ -119,7 +138,7 @@ class BotService : Service() {
                 note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f ${pair.money.name}".format(got, gas))
             }
         } else {
-            val (amount, fee) = quote(pair.coin.address, pair.money.address, (eth * pair.coin.unit).toLong())
+            val (amount, fee) = quote(pair.chain, pair.coin.address, pair.money.address, eth * pair.coin.unit)
             val value = amount / pair.money.unit
             val price = value / eth
             val gas = gasCost(pair, fee, price)
@@ -130,7 +149,7 @@ class BotService : Service() {
                 eth = 0.0; cost = 0.0
             }
         }
-        prefs.edit().putFloat(pair.money.key, cash.toFloat()).putString("eth", eth.toString())
-            .putFloat("cost", cost.toFloat()).putString("day_${pair.money.key}", today).putFloat("pnl_${pair.money.key}", dayPnl.toFloat()).apply()
+        prefs.edit().putFloat(pair.moneyKey, cash.toFloat()).putString("eth", eth.toString())
+            .putFloat("cost", cost.toFloat()).putString("day_${pair.moneyKey}", today).putFloat("pnl_${pair.moneyKey}", dayPnl.toFloat()).apply()
     }
 }
