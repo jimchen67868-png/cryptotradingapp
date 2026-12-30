@@ -12,5 +12,6 @@ jobs:
       - run: gradle assembleDebug
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          PROXY_URL: ${{ vars.PROXY_URL }}
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: app/build/outputs/apk/debug/app-debug.apk }

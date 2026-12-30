@@ -59,7 +59,6 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-        val key = field("Your 0x API key (dashboard.0x.org)", "key", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
         val stop = field("Stop-loss", "stop", number)
@@ -87,10 +86,10 @@ class MainActivity : Activity() {
             val b = buy.text.toString().toDoubleOrNull()
             val s = sell.text.toString().toDoubleOrNull()
             val l = stop.text.toString().toDoubleOrNull()
-            val ok = key.text.isNotBlank() && b != null && s != null && l != null && l > 0 && l < b && b < s
-            if (ok) prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).putString("key", key.text.toString().trim()).putString("buy", "$b")
+            val ok = b != null && s != null && l != null && l > 0 && l < b && b < s
+            if (ok) prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).putString("buy", "$b")
                 .putString("sell", "$s").putString("stop", "$l").putString("maxgas", limit).apply()
-            Toast.makeText(this, if (ok) "Saved" else "Need a key and stop-loss < buy < sell",
+            Toast.makeText(this, if (ok) "Saved" else "Need stop-loss < buy < sell",
                 Toast.LENGTH_SHORT).show()
             return ok
         }

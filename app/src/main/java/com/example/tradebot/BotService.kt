@@ -91,12 +91,10 @@ class BotService : Service() {
     }
 
     private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
-        val c = URL("https://api.0x.org/swap/allowance-holder/price?chainId=${chain.id}" +
+        val c = URL(BuildConfig.PROXY_URL + "/swap/allowance-holder/price?chainId=${chain.id}" +
             "&sellToken=$sell&buyToken=$buy&sellAmount=${java.math.BigDecimal(amount).toBigInteger()}").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = 10_000
-        c.setRequestProperty("0x-api-key", prefs.getString("key", ""))
-        c.setRequestProperty("0x-version", "v2")
         if (c.responseCode != 200) throw Exception("0x error ${c.responseCode}")
         val j = JSONObject(c.inputStream.bufferedReader().readText())
         if (!j.optBoolean("liquidityAvailable")) throw Exception("No liquidity")
