@@ -29,8 +29,65 @@ class MainActivity : Activity() {
                 text = "${x.chain.name}: ${x.coin.name}/${x.money.name}\nBuy ${prefs.getString(x.k("buy"), "")}  " +
                     "Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop"
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Button(this).apply { text = "Chart"; setOnClickListener {
+                chart(x, prefs.getString(x.k("buy"), "")!!, prefs.getString(x.k("sell"), "")!!,
+                    prefs.getString(x.k("stop"), "")!!)
+            } })
             row.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
             watched.addView(row)
+        }
+    }
+
+    // Last 24 hours of USD prices from CoinGecko. Wrapped coins use the original coin's price.
+    private fun history(coin: String): List<Float>? {
+        val id = when (coin) {
+            "USDC" -> return null // counted as 1 dollar
+            "ETH" -> "ethereum"
+            "cbETH" -> "coinbase-wrapped-staked-eth"
+            "LINK" -> "chainlink"
+            "BNB" -> "binancecoin"
+            "LTC (pegged)" -> "litecoin"
+            else -> "bitcoin"
+        }
+        val c = java.net.URL("https://api.coingecko.com/api/v3/coins/$id/market_chart?vs_currency=usd&days=1")
+            .openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 10_000
+        if (c.responseCode == 429) throw Exception("Too many chart requests. Wait a minute.")
+        if (c.responseCode != 200) throw Exception("Chart error ${c.responseCode}")
+        val a = org.json.JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("prices")
+        return List(a.length()) { a.getJSONArray(it).getDouble(1).toFloat() }
+    }
+
+    private fun chart(x: Pair2, buy: String, sell: String, stop: String) {
+        val levels = listOf("Buy" to buy, "Sell" to sell, "Stop" to stop).mapNotNull { (name, v) ->
+            v.toFloatOrNull()?.let { name to it }
+        }
+        Toast.makeText(this, "Loading chart...", Toast.LENGTH_SHORT).show()
+        kotlin.concurrent.thread {
+            val result = runCatching {
+                val coin = history(x.coin.name)
+                val money = history(x.money.name)
+                val size = minOf(coin?.size ?: Int.MAX_VALUE, money?.size ?: Int.MAX_VALUE)
+                List(size) { i ->
+                    (coin?.let { it[it.size - size + i] } ?: 1f) / (money?.let { it[it.size - size + i] } ?: 1f)
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val dialog = android.app.AlertDialog.Builder(this)
+                    .setTitle("${x.coin.name}/${x.money.name}, last 24 hours")
+                    .setPositiveButton("Close", null)
+                val prices = result.getOrNull()
+                if (prices == null || prices.size < 2) {
+                    dialog.setMessage(result.exceptionOrNull()?.message ?: "No chart data")
+                } else {
+                    dialog.setMessage("Last ${prices.last()}  Low ${prices.minOrNull()}  " +
+                        "High ${prices.maxOrNull()}\nData provided by CoinGecko")
+                        .setView(Chart(this, prices, levels))
+                }
+                dialog.show()
+            }
         }
     }
 
@@ -169,6 +226,11 @@ class MainActivity : Activity() {
             Toast.makeText(this, if (ok) "Saved" else "Need buy < sell, and any stop-loss below buy",
                 Toast.LENGTH_SHORT).show()
             return ok
+        }
+        button("Show chart") {
+            if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
+            else chart(Pair2(CHAINS[chain], CHAINS[chain].coins[asset], CHAINS[chain].coins[money]),
+                buy.text.toString(), sell.text.toString(), stop.text.toString())
         }
         button("Save and watch this coin") { save() }
         button("Start bot") {
