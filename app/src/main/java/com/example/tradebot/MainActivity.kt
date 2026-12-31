@@ -282,6 +282,25 @@ class MainActivity : Activity() {
                 onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
             )
         }
+        button("Testnet: swap 0.0001 ETH to WETH") {
+            val topic = app.getString("topic", "")!!
+            val address = app.getString("address", "")!!
+            if (BuildConfig.WC_PROJECT_ID.isEmpty() || topic.isEmpty() || address.isEmpty()) {
+                Toast.makeText(this, "Connect your wallet first", Toast.LENGTH_LONG).show()
+            } else Wallet.testWrap(topic, address,
+                onSent = {
+                    runOnUiThread {
+                        // Bring the wallet forward so you can approve.
+                        val link = app.getString("redirect", "")!!
+                        try {
+                            if (link.isNotEmpty()) startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)))
+                        } catch (e: android.content.ActivityNotFoundException) {}
+                        Toast.makeText(this, "Approve in your wallet app", Toast.LENGTH_LONG).show()
+                    }
+                },
+                onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
+            )
+        }
         button("Show chart") {
             if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
             else chart(Pair2(CHAINS[chain], CHAINS[chain].coins[asset], CHAINS[chain].coins[money]),
