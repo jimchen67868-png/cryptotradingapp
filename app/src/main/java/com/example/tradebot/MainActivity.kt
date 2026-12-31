@@ -38,17 +38,61 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun geckoId(coin: String) = when (coin) {
+        "USDC" -> null
+        "ETH" -> "ethereum"
+        "cbETH" -> "coinbase-wrapped-staked-eth"
+        "LINK" -> "chainlink"
+        "BNB" -> "binancecoin"
+        "LTC (pegged)" -> "litecoin"
+        else -> "bitcoin"
+    }
+
+    // USD price of each CoinGecko id, refreshed once a minute while the screen is open.
+    private var usd: Map<String, Double> = emptyMap()
+    private var usdAt = 0L
+
+    private fun loadUsd() {
+        if (SystemClock.elapsedRealtime() - usdAt < 60_000 && usdAt != 0L) return
+        usdAt = SystemClock.elapsedRealtime()
+        kotlin.concurrent.thread {
+            runCatching {
+                val ids = CHAINS.flatMap { it.coins }.mapNotNull { geckoId(it.name) }.distinct()
+                val c = java.net.URL("https://api.coingecko.com/api/v3/simple/price?vs_currencies=usd&ids=" +
+                    ids.joinToString(",")).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 10_000
+                c.readTimeout = 10_000
+                val j = org.json.JSONObject(c.inputStream.bufferedReader().readText())
+                ids.associateWith { j.getJSONObject(it).getDouble("usd") }
+            }.onSuccess { runOnUiThread { usd = it } }
+        }
+    }
+
+    // Cash and holdings of this bot, each with its USD value.
+    private fun balances(): String {
+        fun price(coin: String) = geckoId(coin).let { if (it == null) 1.0 else usd[it] }
+        var total = 0.0
+        var complete = true
+        fun line(chain: String, amount: Double, coin: String): String {
+            val p = price(coin)
+            if (p == null) complete = false else total += amount * p
+            val value = if (p == null) "..." else "$%.2f".format(amount * p)
+            return "$chain %.6f %s = %s".format(amount, coin, value)
+        }
+        val pairs = pairsOf(prefs)
+        val used = pairs.filter { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }
+        val cash = (used + pairs.filter { prefs.contains(it.moneyKey) }).distinctBy { it.moneyKey }.map {
+            line(it.chain.name, prefs.getFloat(it.moneyKey, it.money.start).toDouble(), it.money.name)
+        }
+        val holdings = used.filter { held(prefs, it) > 0 }.map { line(it.chain.name, held(prefs, it), it.coin.name) }
+        val head = if (complete) "TOTAL: $%.2f".format(total) else "TOTAL: loading prices..."
+        return (listOf(head, "Cash:") + cash + "Holding:" + holdings.ifEmpty { listOf("nothing") }
+            + "USD prices by CoinGecko").joinToString("\n")
+    }
+
     // Last 24 hours of USD prices from CoinGecko. Wrapped coins use the original coin's price.
     private fun history(coin: String): List<Float>? {
-        val id = when (coin) {
-            "USDC" -> return null // counted as 1 dollar
-            "ETH" -> "ethereum"
-            "cbETH" -> "coinbase-wrapped-staked-eth"
-            "LINK" -> "chainlink"
-            "BNB" -> "binancecoin"
-            "LTC (pegged)" -> "litecoin"
-            else -> "bitcoin"
-        }
+        val id = geckoId(coin) ?: return null // USDC is counted as 1 dollar
         val c = java.net.URL("https://api.coingecko.com/api/v3/coins/$id/market_chart?vs_currency=usd&days=1")
             .openConnection() as java.net.HttpURLConnection
         c.connectTimeout = 10_000
@@ -113,19 +157,12 @@ class MainActivity : Activity() {
 
     private val refresh = object : Runnable {
         override fun run() {
+            loadUsd()
             status.text = buildString {
                 appendLine("PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
-                val used = pairsOf(prefs).filter { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }
-                for (x in used.distinctBy { it.moneyKey }) {
-                    appendLine("${x.chain.name} cash: %.4f %s".format(
-                        prefs.getFloat(x.moneyKey, x.money.start), x.money.name))
-                }
-                for (x in used) {
-                    val h = held(prefs, x)
-                    if (h > 0) appendLine("${x.chain.name} holding: %.8f %s".format(h, x.coin.name))
-                }
+                appendLine(balances())
                 appendLine()
                 append(prefs.getString("log", ""))
             }
