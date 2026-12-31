@@ -23,17 +23,20 @@ class MainActivity : Activity() {
             textSize = 16f
         })
         for (x in list) {
-            val row = LinearLayout(this)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 16, 0, 16) }
+            val buttons = LinearLayout(this)
             val stop = prefs.getString(x.k("stop"), "")!!.ifBlank { "none" }
             row.addView(TextView(this).apply {
                 text = "${x.chain.name}: ${x.coin.name}/${x.money.name}\nBuy ${prefs.getString(x.k("buy"), "")}  " +
                     "Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop"
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(Button(this).apply { text = "Chart"; setOnClickListener {
+            textSize = 16f
+            })
+            buttons.addView(Button(this).apply { text = "Chart"; setOnClickListener {
                 chart(x, prefs.getString(x.k("buy"), "")!!, prefs.getString(x.k("sell"), "")!!,
                     prefs.getString(x.k("stop"), "")!!)
             } })
-            row.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
+            buttons.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
+            row.addView(buttons)
             watched.addView(row)
         }
     }
