@@ -73,13 +73,13 @@ object Wallet {
     // Asks for a session and hands back the wc: link that a wallet app opens.
     fun connect(onLink: (String) -> Unit, onFail: (String) -> Unit) {
         val pairing = CoreClient.Pairing.create { onFail(it.throwable.message ?: "Pairing failed") } ?: return
-        val namespace = Sign.Model.Namespaces.Proposal(
+        val namespace = Sign.Model.Namespace.Proposal(
             chains = listOf("eip155:8453", "eip155:1", "eip155:56", "eip155:11155111"),
             methods = listOf("eth_sendTransaction", "personal_sign"),
             events = listOf("chainChanged", "accountsChanged")
         )
         SignClient.connect(
-            Sign.Params.ConnectParams(optionalNamespaces = mapOf("eip155" to namespace), pairing = pairing),
+            Sign.Params.ConnectParams(sessionNamespaces = mapOf("eip155" to namespace), pairing = pairing),
             onSuccess = { _: String -> onLink(pairing.uri) },
             onError = { onFail(it.throwable.message ?: "Connect failed") }
         )
