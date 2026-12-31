@@ -191,10 +191,19 @@ class MainActivity : Activity() {
         }
         button("Pause buying") { prefs.edit().putBoolean("paused", true).apply() }
         button("Resume buying") { prefs.edit().putBoolean("paused", false).apply() }
-        watched = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; box.addView(this) }
+        val lower = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 20, 40, 40) }
+        watched = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; lower.addView(this) }
         showWatched()
-        status = TextView(this).apply { textSize = 16f; box.addView(this) }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(box) })
+        status = TextView(this).apply { textSize = 16f; lower.addView(this) }
+        // Two halves that scroll separately: settings on top, coins and log below.
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+            for (part in listOf(box, lower)) {
+                addView(ScrollView(this@MainActivity).apply { addView(part) },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            }
+        })
     }
 
     override fun onResume() { super.onResume(); handler.post(refresh) }
