@@ -162,6 +162,9 @@ class MainActivity : Activity() {
                 appendLine("PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
+                val wallet = app.getString("address", "")!!
+                appendLine(if (wallet.isEmpty()) "No wallet connected" else "Wallet: $wallet")
+                app.getString("error", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
                 appendLine(balances())
                 appendLine()
                 append(prefs.getString("log", ""))
@@ -263,6 +266,21 @@ class MainActivity : Activity() {
             Toast.makeText(this, if (ok) "Saved" else "Need buy < sell, and any stop-loss below buy",
                 Toast.LENGTH_SHORT).show()
             return ok
+        }
+        button("Connect wallet") {
+            if (BuildConfig.WC_PROJECT_ID.isEmpty()) {
+                Toast.makeText(this, "Add WC_PROJECT_ID in GitHub and rebuild", Toast.LENGTH_LONG).show()
+            } else Wallet.connect(
+                onLink = { link ->
+                    runOnUiThread {
+                        try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+                        catch (e: android.content.ActivityNotFoundException) {
+                            Toast.makeText(this, "Install a WalletConnect wallet app", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
+            )
         }
         button("Show chart") {
             if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
