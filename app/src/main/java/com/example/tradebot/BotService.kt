@@ -57,14 +57,22 @@ fun botFile(slot: Int) = if (slot == 0) "bot" else "bot$slot"
 fun Pair2.k(name: String) = "${name}_${chain.id}_${money.name}_${coin.name}"
 fun held(p: android.content.SharedPreferences, pair: Pair2) = p.getString(pair.k("eth"), "0")!!.toDouble()
 
-// Every second coin that can go with this bot's blockchain and first coin.
-fun pairsOf(p: android.content.SharedPreferences): List<Pair2> {
-    val now = pairOf(p)
-    return now.chain.coins.filter { it != now.money }.map { Pair2(now.chain, it, now.money) }
+// Every possible pair on every blockchain. Watched and held ones are picked from these.
+fun pairsOf(p: android.content.SharedPreferences): List<Pair2> = CHAINS.flatMap { chain ->
+    chain.coins.flatMap { money -> chain.coins.filter { it != money }.map { Pair2(chain, it, money) } }
 }
 
 // Moves settings and any open trade saved by the one-coin version.
 fun migrate(p: android.content.SharedPreferences) {
+    migrateCoin(p)
+    // The gas limit is now set for each watched coin.
+    val limit = p.getString("maxgas", null) ?: return
+    val e = p.edit()
+    for (x in pairsOf(p)) if (p.getBoolean(x.k("watch"), false)) e.putString(x.k("maxgas"), limit)
+    e.remove("maxgas").apply()
+}
+
+private fun migrateCoin(p: android.content.SharedPreferences) {
     if (!p.contains("buy")) return
     val pair = pairOf(p)
     val e = p.edit()
@@ -102,6 +110,7 @@ class BotService : Service() {
                         for (pair in pairsOf(prefs)) {
                             if (!running) break
                             if (!prefs.getBoolean(pair.k("watch"), false) && held(prefs, pair) == 0.0) continue
+                            tag = "${pair.chain.name} "
                             try { tick(pair); Thread.sleep(500) } // stay under the rate limit
                             catch (e: InterruptedException) { running = false }
                             catch (e: Exception) { note("${pair.coin.name} error: ${e.message}") }
@@ -120,10 +129,12 @@ class BotService : Service() {
         lock?.let { if (it.isHeld) it.release() }
     }
 
+    private var tag = ""
+
     private fun note(msg: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val old = prefs.getString("log", "")!!.lines().take(49)
-        prefs.edit().putString("log", (listOf("$time $msg") + old).joinToString("\n")).apply()
+        prefs.edit().putString("log", (listOf("$time $tag$msg") + old).joinToString("\n")).apply()
     }
 
     private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
@@ -154,7 +165,7 @@ class BotService : Service() {
         val buyBelow = prefs.getString(pair.k("buy"), "")!!.toDouble()
         val sellAbove = prefs.getString(pair.k("sell"), "")!!.toDouble()
         val stopLoss = prefs.getString(pair.k("stop"), "")!!.toDoubleOrNull() ?: 0.0 // blank = none
-        val maxGas = prefs.getString("maxgas", "")!!.toDoubleOrNull() ?: Double.MAX_VALUE
+        val maxGas = prefs.getString(pair.k("maxgas"), "")!!.toDoubleOrNull() ?: Double.MAX_VALUE
         var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
         var amountHeld = held(prefs, pair)
         var cost = prefs.getFloat(pair.k("cost"), 0f).toDouble()

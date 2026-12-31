@@ -26,7 +26,7 @@ class MainActivity : Activity() {
             val row = LinearLayout(this)
             val stop = prefs.getString(x.k("stop"), "")!!.ifBlank { "none" }
             row.addView(TextView(this).apply {
-                text = "${x.coin.name}/${x.money.name}\nBuy ${prefs.getString(x.k("buy"), "")}  " +
+                text = "${x.chain.name}: ${x.coin.name}/${x.money.name}\nBuy ${prefs.getString(x.k("buy"), "")}  " +
                     "Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop"
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
@@ -48,7 +48,7 @@ class MainActivity : Activity() {
                 val e = prefs.edit()
                 if (holding) e.putFloat(x.moneyKey,
                     prefs.getFloat(x.moneyKey, x.money.start) + prefs.getFloat(x.k("cost"), 0f))
-                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop")) e.remove(x.k(n))
+                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas")) e.remove(x.k(n))
                 e.apply()
                 showWatched()
             }.show()
@@ -60,12 +60,14 @@ class MainActivity : Activity() {
                 appendLine("PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
-                val p = pairOf(prefs)
-                appendLine("Cash: %.4f %s".format(prefs.getFloat(p.moneyKey, p.money.start), p.money.name))
-                for (x in pairsOf(prefs)) {
+                val used = pairsOf(prefs).filter { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }
+                for (x in used.distinctBy { it.moneyKey }) {
+                    appendLine("${x.chain.name} cash: %.4f %s".format(
+                        prefs.getFloat(x.moneyKey, x.money.start), x.money.name))
+                }
+                for (x in used) {
                     val h = held(prefs, x)
-                    val w = prefs.getBoolean(x.k("watch"), false)
-                    if (w || h > 0) appendLine("${x.coin.name}: holding %.8f".format(h) + if (w) "" else " (removed)")
+                    if (h > 0) appendLine("${x.chain.name} holding: %.8f %s".format(h, x.coin.name))
                 }
                 appendLine()
                 append(prefs.getString("log", ""))
@@ -106,12 +108,6 @@ class MainActivity : Activity() {
         var money = prefs.getInt("money", 0)
         var asset = prefs.getInt("asset", 1)
         var load: () -> Unit = {}
-        // Blockchain and first coin can only change when nothing is running or held.
-        fun canMove(): Boolean {
-            val free = !isOn && pairsOf(prefs).none { held(prefs, it) > 0 }
-            if (!free) Toast.makeText(this, "Stop the bot and sell first", Toast.LENGTH_LONG).show()
-            return free
-        }
         fun picker() = Button(this).apply { isAllCaps = false; box.addView(this) }
         val chainPick = picker()
         val moneyPick = picker()
@@ -126,10 +122,10 @@ class MainActivity : Activity() {
                 .setItems(names.toTypedArray()) { _, i -> onPick(i); labels() }.show()
         }
         chainPick.setOnClickListener {
-            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain && canMove()) { chain = it; money = 0; asset = 1; load() } }
+            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain) { chain = it; money = 0; asset = 1; load() } }
         }
         moneyPick.setOnClickListener { choose("First coin", CHAINS[chain].coins.map { it.name }) {
-            if (it != money && canMove()) { money = it; if (asset == it) asset = if (it == 0) 1 else 0; load() }
+            if (it != money) { money = it; if (asset == it) asset = if (it == 0) 1 else 0; load() }
         } }
         assetPick.setOnClickListener { choose("Second coin", CHAINS[chain].coins.map { it.name }) { asset = it; load() } }
         labels()
@@ -144,6 +140,7 @@ class MainActivity : Activity() {
             buy.setText(prefs.getString(x.k("buy"), ""))
             sell.setText(prefs.getString(x.k("sell"), ""))
             stop.setText(prefs.getString(x.k("stop"), ""))
+            maxGas.setText(prefs.getString(x.k("maxgas"), ""))
         }
         load()
 
@@ -163,11 +160,10 @@ class MainActivity : Activity() {
             val l = if (stopText.isBlank()) 0.0 else stopText.toDoubleOrNull()
             val ok = b != null && s != null && l != null && (stopText.isBlank() || l > 0) && l < b && b < s
             if (ok) {
-                prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset)
-                    .putString("maxgas", limit).apply()
+                prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).apply()
                 val x = pairOf(prefs)
                 prefs.edit().putString(x.k("buy"), "$b").putString(x.k("sell"), "$s")
-                    .putString(x.k("stop"), stopText).putBoolean(x.k("watch"), true).apply()
+                    .putString(x.k("stop"), stopText).putString(x.k("maxgas"), limit).putBoolean(x.k("watch"), true).apply()
             }
             if (ok) showWatched()
             Toast.makeText(this, if (ok) "Saved" else "Need buy < sell, and any stop-loss below buy",
