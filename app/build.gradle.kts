@@ -5,7 +5,7 @@ require(proxy.startsWith("https://")) { "Add the PROXY_URL variable in GitHub" }
 android {
     buildFeatures { buildConfig = true }
     namespace = "com.example.tradebot"
-    compileSdk = 36
+    compileSdk = 37
     packaging { resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
     // Same key on every build, so updates install over the old app.
     signingConfigs { getByName("debug") { storeFile = file("debug.keystore")
