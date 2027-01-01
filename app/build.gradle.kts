@@ -6,7 +6,8 @@ android {
     buildFeatures { buildConfig = true }
     namespace = "com.example.tradebot"
     compileSdk = 37
-    packaging { resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
+    packaging { resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DISCLAIMER", "META-INF/DEPENDENCIES",
+        "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/FastDoubleParser-*") }
     // Same key on every build, so updates install over the old app.
     signingConfigs { getByName("debug") { storeFile = file("debug.keystore")
         storePassword = System.getenv("KEYSTORE_PASSWORD")
