@@ -271,12 +271,12 @@ class MainActivity : Activity() {
                 .setItems(names.toTypedArray()) { _, i -> onPick(i); labels() }.show()
         }
         chainPick.setOnClickListener {
-            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain) { chain = it; money = 0; asset = 1; load() } }
+            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain) { chain = it; money = 0; asset = 1 } }
         }
         moneyPick.setOnClickListener { choose("First coin", CHAINS[chain].coins.map { it.name }) {
-            if (it != money) { money = it; if (asset == it) asset = if (it == 0) 1 else 0; load() }
+            if (it != money) { money = it; if (asset == it) asset = if (it == 0) 1 else 0 }
         } }
-        assetPick.setOnClickListener { choose("Second coin", CHAINS[chain].coins.map { it.name }) { asset = it; load() } }
+        assetPick.setOnClickListener { choose("Second coin", CHAINS[chain].coins.map { it.name }) { asset = it } }
         labels()
         val buy = field("Buy at or below", "buy", number)
         val sell = field("Sell at or above", "sell", number)
