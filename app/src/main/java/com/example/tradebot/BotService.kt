@@ -82,6 +82,21 @@ private fun migrateCoin(p: android.content.SharedPreferences) {
     e.apply()
 }
 
+// One pretend wallet of $1,000, in USD, shared by every bot, coin and blockchain.
+fun startWallet(c: android.content.Context) {
+    val app = c.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+    if (app.contains("wallet")) return
+    // Trades from the old separate balances are cleared once.
+    for (slot in 0 until BOTS) {
+        val p = c.getSharedPreferences(botFile(slot), android.content.Context.MODE_PRIVATE)
+        migrate(p)
+        val e = p.edit()
+        for (key in p.all.keys) if (key.startsWith("eth_") || key.startsWith("cost_")) e.remove(key)
+        e.apply()
+    }
+    app.edit().putFloat("wallet", 1000f).apply()
+}
+
 class BotService : Service() {
     companion object { @Volatile var running = false }
     private var worker: Thread? = null
@@ -101,6 +116,7 @@ class BotService : Service() {
             running = true
             lock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tradebot:bot").apply { acquire() }
+            startWallet(this)
             worker = thread {
                 while (running) {
                     for (slot in 0 until BOTS) {
@@ -161,12 +177,23 @@ class BotService : Service() {
         }
     }
 
+    // USD value of one of the first coin (USDC counts as 1 dollar).
+    private fun usdRate(pair: Pair2): Double {
+        if (pair.money.name == "USDC") return 1.0
+        val usdc = pair.chain.coins[0]
+        return quote(pair.chain, pair.money.address, usdc.address, pair.money.size * pair.money.unit).first /
+            usdc.unit / pair.money.size
+    }
+
     private fun tick(pair: Pair2) {
         val buyBelow = prefs.getString(pair.k("buy"), "")!!.toDouble()
         val sellAbove = prefs.getString(pair.k("sell"), "")!!.toDouble()
         val stopLoss = prefs.getString(pair.k("stop"), "")!!.toDoubleOrNull() ?: 0.0 // blank = none
         val maxGas = prefs.getString(pair.k("maxgas"), "")!!.toDoubleOrNull() ?: Double.MAX_VALUE
-        var cash = prefs.getFloat(pair.moneyKey, pair.money.start).toDouble()
+        val app = getSharedPreferences("app", MODE_PRIVATE)
+        val cash = app.getFloat("wallet", 1000f).toDouble() // in USD
+        var walletChange = 0.0
+        var usdCost = prefs.getFloat(pair.k("usd"), 0f).toDouble()
         var amountHeld = held(prefs, pair)
         var cost = prefs.getFloat(pair.k("cost"), 0f).toDouble()
         val today = LocalDate.now(ZoneOffset.UTC).toString()
@@ -181,10 +208,10 @@ class BotService : Service() {
             val gas = gasCost(pair, fee, price)
             note("${pair.coin.name} buy price %.4f $money".format(price))
             if (!prefs.getBoolean("paused", false) && price <= buyBelow && price > stopLoss &&
-                dayPnl > -pair.money.maxLoss && cash >= pair.money.size + gas) {
+                dayPnl > -pair.money.maxLoss && cash >= (pair.money.size + gas) * usdRate(pair)) {
                 if (gas > maxGas) note("${pair.coin.name} buy skipped: gas %.6f over limit".format(gas))
                 else {
-                    cash -= pair.money.size + gas; amountHeld = got; cost = pair.money.size + gas
+                    usdCost = (pair.money.size + gas) * usdRate(pair); walletChange = -usdCost; amountHeld = got; cost = pair.money.size + gas
                     note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f $money".format(got, gas))
                 }
             }
@@ -198,12 +225,13 @@ class BotService : Service() {
             if (price > stopLoss && price >= sellAbove && gas > maxGas) {
                 note("${pair.coin.name} sell skipped: gas %.6f over limit".format(gas))
             } else if (price >= sellAbove || price <= stopLoss) {
-                cash += value - gas; dayPnl += value - gas - cost
+                walletChange = (value - gas) * usdRate(pair); usdCost = 0.0; dayPnl += value - gas - cost
                 note("PAPER SELL ${pair.coin.name}, profit/loss %.6f $money".format(value - gas - cost))
                 amountHeld = 0.0; cost = 0.0
             }
         }
-        prefs.edit().putFloat(pair.moneyKey, cash.toFloat()).putString(pair.k("eth"), amountHeld.toString())
+        if (walletChange != 0.0) app.edit().putFloat("wallet", (app.getFloat("wallet", 1000f) + walletChange).toFloat()).apply()
+        prefs.edit().putFloat(pair.k("usd"), usdCost.toFloat()).putString(pair.k("eth"), amountHeld.toString())
             .putFloat(pair.k("cost"), cost.toFloat()).putString("day_${pair.moneyKey}", today)
             .putFloat("pnl_${pair.moneyKey}", dayPnl.toFloat()).apply()
     }

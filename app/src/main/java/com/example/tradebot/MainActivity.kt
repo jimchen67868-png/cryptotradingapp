@@ -71,25 +71,27 @@ class MainActivity : Activity() {
         }
     }
 
-    // Cash and holdings of this bot, each with its USD value.
+    // The one pretend wallet: its USD cash plus everything all bots are holding.
     private fun balances(): String {
-        fun price(coin: String) = geckoId(coin).let { if (it == null) 1.0 else usd[it] }
-        var total = 0.0
+        val cash = app.getFloat("wallet", 1000f).toDouble()
+        var total = cash
         var complete = true
-        fun line(chain: String, amount: Double, coin: String): String {
-            val p = price(coin)
-            if (p == null) complete = false else total += amount * p
-            val value = if (p == null) "..." else "$%.2f".format(amount * p)
-            return "$chain %.6f %s = %s".format(amount, coin, value)
+        val holdings = mutableListOf<String>()
+        for (slot in 0 until BOTS) {
+            val p = getSharedPreferences(botFile(slot), MODE_PRIVATE)
+            for (x in pairsOf(p)) {
+                val amount = held(p, x)
+                if (amount == 0.0) continue
+                val price = geckoId(x.coin.name).let { if (it == null) 1.0 else usd[it] }
+                if (price == null) complete = false else total += amount * price
+                val value = if (price == null) "..." else "$%.2f".format(amount * price)
+                holdings.add("Bot ${slot + 1} ${x.chain.name} %.6f %s = %s".format(amount, x.coin.name, value))
+            }
         }
-        val pairs = pairsOf(prefs)
-        val used = pairs.filter { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }
-        val cash = (used + pairs.filter { prefs.contains(it.moneyKey) }).distinctBy { it.moneyKey }.map {
-            line(it.chain.name, prefs.getFloat(it.moneyKey, it.money.start).toDouble(), it.money.name)
-        }
-        val holdings = used.filter { held(prefs, it) > 0 }.map { line(it.chain.name, held(prefs, it), it.coin.name) }
         val head = if (complete) "TOTAL: $%.2f".format(total) else "TOTAL: loading prices..."
-        return (listOf(head, "Cash:") + cash + "Holding:" + holdings.ifEmpty { listOf("nothing") }
+        val put = app.getFloat("deposited", 1000f).toDouble()
+        val profit = if (complete) "Profit/loss: %.2f USD".format(total - put) else "Profit/loss: ..."
+        return (listOf(head, "Deposited: $%.2f".format(put), profit, "Cash: $%.2f".format(cash), "Holding:") + holdings.ifEmpty { listOf("nothing") }
             + "USD prices by CoinGecko").joinToString("\n")
     }
 
@@ -150,9 +152,9 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
                 val e = prefs.edit()
-                if (holding) e.putFloat(x.moneyKey,
-                    prefs.getFloat(x.moneyKey, x.money.start) + prefs.getFloat(x.k("cost"), 0f))
-                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas")) e.remove(x.k(n))
+                if (holding) app.edit().putFloat("wallet",
+                    app.getFloat("wallet", 1000f) + prefs.getFloat(x.k("usd"), 0f)).apply()
+                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas", "usd")) e.remove(x.k(n))
                 e.apply()
                 showWatched()
             }.show()
@@ -179,6 +181,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         migrate(prefs)
+        startWallet(this)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
         fun field(label: String, name: String, type: Int) = EditText(this).apply {
@@ -303,6 +306,20 @@ class MainActivity : Activity() {
                 },
                 onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
             )
+        }
+        button("Deposit (pretend money)") {
+            val amount = EditText(this).apply { hint = "Amount in USD"; inputType = number }
+            android.app.AlertDialog.Builder(this).setTitle("Deposit pretend USD").setView(amount)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Deposit") { _, _ ->
+                    val v = amount.text.toString().toFloatOrNull()
+                    if (v == null || !v.isFinite() || v <= 0f || v > 1_000_000f) {
+                        Toast.makeText(this, "Enter 1,000,000 or less, above 0", Toast.LENGTH_SHORT).show()
+                    } else {
+                        app.edit().putFloat("wallet", app.getFloat("wallet", 1000f) + v)
+                            .putFloat("deposited", app.getFloat("deposited", 1000f) + v).apply()
+                    }
+                }.show()
         }
         button("Show chart") {
             if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
