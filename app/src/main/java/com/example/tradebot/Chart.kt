@@ -10,6 +10,18 @@ class Chart(context: Context, private val prices: List<Float>, private val level
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), 700)
 
+    private var picked = -1
+
+    // Tap or drag to read the price at that point.
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (prices.size < 2) return false
+        parent?.requestDisallowInterceptTouchEvent(true)
+        val step = (width - 40f) / (prices.size - 1)
+        picked = ((event.x - 20f) / step + 0.5f).toInt().coerceIn(0, prices.size - 1)
+        invalidate()
+        return true
+    }
+
     override fun onDraw(canvas: Canvas) {
         val all = prices + levels.map { it.second }
         var low = all.minOrNull() ?: return
@@ -25,6 +37,15 @@ class Chart(context: Context, private val prices: List<Float>, private val level
         val step = (width - 40f) / maxOf(prices.size - 1, 1)
         for (i in 1 until prices.size) {
             canvas.drawLine(20f + (i - 1) * step, y(prices[i - 1]), 20f + i * step, y(prices[i]), paint)
+        }
+        if (picked in prices.indices) {
+            val x = 20f + picked * step
+            paint.color = Color.WHITE
+            canvas.drawLine(x, 40f, x, height - 20f, paint)
+            canvas.drawCircle(x, y(prices[picked]), 10f, paint)
+            val hours = 24f * (prices.size - 1 - picked) / maxOf(prices.size - 1, 1)
+            val label = "${prices[picked]}  (%.1f h ago)".format(hours)
+            canvas.drawText(label, (x - paint.measureText(label) / 2).coerceIn(0f, maxOf(0f, width - paint.measureText(label))), 32f, paint)
         }
     }
 }
