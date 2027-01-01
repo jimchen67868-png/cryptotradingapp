@@ -13,6 +13,52 @@ class MainActivity : Activity() {
     private val isOn get() = BotService.running && prefs.getBoolean("on", false)
     private lateinit var status: TextView
     private lateinit var watched: LinearLayout
+    private lateinit var walletButton: Button
+
+    private fun showWallet() {
+        val a = prefs.getString("address", "")!!
+        val bot = app.getInt("slot", 0) + 1
+        walletButton.text = when {
+            a.isNotEmpty() -> "Bot $bot wallet: connected ${a.take(6)}…${a.takeLast(4)}"
+            prefs.getString("wstatus", "") == "Waiting" -> "Bot $bot wallet: waiting for approval (tap to retry)"
+            else -> "Bot $bot wallet: not connected (tap to connect)"
+        }
+    }
+
+    private fun walletTapped() {
+        if (BuildConfig.WC_PROJECT_ID.isEmpty()) {
+            Toast.makeText(this, "Add WC_PROJECT_ID in GitHub and rebuild", Toast.LENGTH_LONG).show()
+            return
+        }
+        val topic = prefs.getString("topic", "")!!
+        // One wallet per bot: disconnect before connecting another.
+        if (prefs.getString("address", "")!!.isNotEmpty()) {
+            android.app.AlertDialog.Builder(this).setTitle("Disconnect this wallet?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Disconnect") { _, _ ->
+                    Wallet.disconnect(topic)
+                    Wallet.forget(prefs)
+                    showWallet()
+                }.show()
+            return
+        }
+        app.edit().putInt("wcSlot", app.getInt("slot", 0)).apply()
+        prefs.edit().putString("wstatus", "Waiting").apply()
+        Wallet.connect(
+            onLink = { link ->
+                runOnUiThread {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+                    catch (e: android.content.ActivityNotFoundException) {
+                        Toast.makeText(this, "Install a WalletConnect wallet app", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onFail = { msg ->
+                prefs.edit().putString("wstatus", msg).apply()
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            }
+        )
+    }
 
     // One row per watched coin: its prices and a delete button.
     private fun showWatched() {
@@ -163,12 +209,12 @@ class MainActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() {
             loadUsd()
+            showWallet()
             status.text = buildString {
                 appendLine("PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
-                val wallet = app.getString("address", "")!!
-                appendLine(if (wallet.isEmpty()) "No wallet connected" else "Wallet: $wallet")
+                prefs.getString("wstatus", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
                 app.getString("error", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
                 appendLine(balances())
                 appendLine()
@@ -273,38 +319,36 @@ class MainActivity : Activity() {
                 Toast.LENGTH_SHORT).show()
             return ok
         }
-        button("Connect wallet") {
-            if (BuildConfig.WC_PROJECT_ID.isEmpty()) {
-                Toast.makeText(this, "Add WC_PROJECT_ID in GitHub and rebuild", Toast.LENGTH_LONG).show()
-            } else Wallet.connect(
-                onLink = { link ->
-                    runOnUiThread {
-                        try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
-                        catch (e: android.content.ActivityNotFoundException) {
-                            Toast.makeText(this, "Install a WalletConnect wallet app", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                },
-                onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
-            )
+        walletButton = Button(this).apply {
+            isAllCaps = false
+            box.addView(this)
+            setOnClickListener { walletTapped() }
         }
-        button("Testnet: swap 0.0001 ETH to WETH") {
-            val topic = app.getString("topic", "")!!
-            val address = app.getString("address", "")!!
+        showWallet()
+        button("Testnet: swap 0.0000001 ETH to WETH") {
+            val topic = prefs.getString("topic", "")!!
+            val address = prefs.getString("address", "")!!
             if (BuildConfig.WC_PROJECT_ID.isEmpty() || topic.isEmpty() || address.isEmpty()) {
                 Toast.makeText(this, "Connect your wallet first", Toast.LENGTH_LONG).show()
+            } else if (!prefs.getString("accounts", "")!!.contains("eip155:11155111:")) {
+                prefs.edit().putString("wstatus", "Your wallet did not approve Sepolia (chain 11155111). " +
+                    "Turn on testnets in the wallet, disconnect here, then connect again. Approved: " +
+                    prefs.getString("accounts", "")).apply()
             } else Wallet.testWrap(topic, address,
                 onSent = {
                     runOnUiThread {
                         // Bring the wallet forward so you can approve.
-                        val link = app.getString("redirect", "")!!
+                        val link = prefs.getString("redirect", "")!!
                         try {
                             if (link.isNotEmpty()) startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link)))
                         } catch (e: android.content.ActivityNotFoundException) {}
                         Toast.makeText(this, "Approve in your wallet app", Toast.LENGTH_LONG).show()
                     }
                 },
-                onFail = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
+                onFail = { msg ->
+                    prefs.edit().putString("wstatus", msg).apply()
+                    runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+                }
             )
         }
         button("Deposit (pretend money)") {
@@ -320,6 +364,16 @@ class MainActivity : Activity() {
                             .putFloat("deposited", app.getFloat("deposited", 1000f) + v).apply()
                     }
                 }.show()
+        }
+        button("Copy wallet error") {
+            val text = listOf(prefs.getString("wstatus", "")!!, app.getString("error", "")!!)
+                .filter { it.isNotEmpty() }.joinToString("\n")
+            if (text.isEmpty()) Toast.makeText(this, "No error to copy", Toast.LENGTH_SHORT).show()
+            else {
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("TradeBot error", text))
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+            }
         }
         button("Show chart") {
             if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
