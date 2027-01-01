@@ -14,6 +14,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var watched: LinearLayout
     private lateinit var walletButton: Button
+    // Puts a watched coin and its saved numbers back into the form.
+    private lateinit var editCoin: (Pair2) -> Unit
 
     private fun showWallet() {
         val a = prefs.getString("address", "")!!
@@ -81,6 +83,7 @@ class MainActivity : Activity() {
                 chart(x, prefs.getString(x.k("buy"), "")!!, prefs.getString(x.k("sell"), "")!!,
                     prefs.getString(x.k("stop"), "")!!)
             } })
+            buttons.addView(Button(this).apply { text = "Edit"; setOnClickListener { editCoin(x) } })
             buttons.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
             row.addView(buttons)
             watched.addView(row)
@@ -292,6 +295,14 @@ class MainActivity : Activity() {
             maxGas.setText(prefs.getString(x.k("maxgas"), ""))
         }
         load()
+        editCoin = { x ->
+            chain = CHAINS.indexOf(x.chain)
+            money = x.chain.coins.indexOf(x.money)
+            asset = x.chain.coins.indexOf(x.coin)
+            labels()
+            load()
+            Toast.makeText(this, "Change the numbers, then tap Save and watch this coin", Toast.LENGTH_LONG).show()
+        }
 
         fun save(): Boolean {
             val limit = maxGas.text.toString()
