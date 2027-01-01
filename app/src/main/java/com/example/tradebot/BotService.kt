@@ -212,6 +212,7 @@ class BotService : Service() {
                 if (gas > maxGas) note("${pair.coin.name} buy skipped: gas %.6f over limit".format(gas))
                 else {
                     usdCost = (pair.money.size + gas) * usdRate(pair); walletChange = -usdCost; amountHeld = got; cost = pair.money.size + gas
+                    Auto.onTrade(this, true)
                     note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f $money".format(got, gas))
                 }
             }
@@ -226,6 +227,7 @@ class BotService : Service() {
                 note("${pair.coin.name} sell skipped: gas %.6f over limit".format(gas))
             } else if (price >= sellAbove || price <= stopLoss) {
                 walletChange = (value - gas) * usdRate(pair); usdCost = 0.0; dayPnl += value - gas - cost
+                Auto.onTrade(this, false)
                 note("PAPER SELL ${pair.coin.name}, profit/loss %.6f $money".format(value - gas - cost))
                 amountHeld = 0.0; cost = 0.0
             }

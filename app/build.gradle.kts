@@ -21,6 +21,7 @@ dependencies {
     implementation(platform("com.reown:android-bom:1.6.19"))
     implementation("com.reown:android-core")
     implementation("com.reown:sign")
+    implementation("org.web3j:crypto:4.12.3")
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

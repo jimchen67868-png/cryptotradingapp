@@ -219,6 +219,7 @@ class MainActivity : Activity() {
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
                 prefs.getString("wstatus", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
                 app.getString("error", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
+                appendLine(Auto.status(this@MainActivity))
                 appendLine(balances())
                 appendLine()
                 append(prefs.getString("log", ""))
@@ -386,6 +387,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
             }
         }
+        button("Auto-sign test (Sepolia)") { Auto.menu(this) }
         button("Show chart") {
             if (money == asset) Toast.makeText(this, "Pick two different coins", Toast.LENGTH_SHORT).show()
             else chart(Pair2(CHAINS[chain], CHAINS[chain].coins[asset], CHAINS[chain].coins[money]),
