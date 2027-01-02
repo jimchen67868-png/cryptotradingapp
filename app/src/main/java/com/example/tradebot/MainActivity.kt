@@ -78,7 +78,8 @@ class MainActivity : Activity() {
                     amount * last - prefs.getFloat(x.k("cost"), 0f), x.money.name)
             } + if (prefs.getBoolean(x.k("close"), false)) " (closing...)" else ""
             "${x.chain.name}: ${x.coin.name}/${x.money.name} #${x.level + 1}\n" +
-                "Buy ${prefs.getString(x.k("buy"), "")}  Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop\n$position"
+                "Buy ${prefs.getString(x.k("buy"), "")}  Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop\n" +
+                "Amount ${prefs.getString(x.k("size"), "")!!.ifBlank { x.money.size.toString() }} ${x.money.name}\n$position"
         }
         // Redraw only when something changed, so taps aren't interrupted.
         val now = "list" + rows.joinToString()
@@ -161,9 +162,9 @@ class MainActivity : Activity() {
         val holdings = mutableListOf<String>()
         for (slot in 0 until BOTS) {
             val p = getSharedPreferences(botFile(slot), MODE_PRIVATE)
-            for (x in pairsOf(p)) {
+            for (x in allPairs(p)) {
                 val amount = held(p, x)
-                if (amount == 0.0) continue
+                if (amount == 0.0 || x.chain.id == SEPOLIA) continue
                 val price = geckoId(x.coin.name).let { if (it == null) 1.0 else usd[it] }
                 if (price == null) complete = false else total += amount * price
                 val value = if (price == null) "..." else "$%.2f".format(amount * price)
@@ -236,7 +237,7 @@ class MainActivity : Activity() {
                 val e = prefs.edit()
                 if (holding) app.edit().putFloat("wallet",
                     app.getFloat("wallet", 1000f) + prefs.getFloat(x.k("usd"), 0f)).apply()
-                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas", "usd", "close", "last")) e.remove(x.k(n))
+                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas", "size", "usd", "close", "last")) e.remove(x.k(n))
                 e.apply()
                 showWatched()
             }.show()
@@ -248,7 +249,7 @@ class MainActivity : Activity() {
             showWallet()
             showWatched()
             status.text = buildString {
-                appendLine("PAPER TRADING")
+                appendLine(if (isTest(prefs)) "TESTNET TRADING (Sepolia)" else "PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
                 appendLine(if (prefs.getBoolean("paused", false)) "Buying paused" else "Buying on")
                 prefs.getString("wstatus", "")!!.let { if (it.isNotEmpty()) appendLine(it) }
@@ -290,6 +291,23 @@ class MainActivity : Activity() {
             }
         })
 
+        box.addView(Button(this).apply {
+            isAllCaps = false
+            text = if (isTest(prefs)) "Mode: TESTNET (tap for pretend money)" else "Mode: PRETEND MONEY (tap for testnet)"
+            setOnClickListener {
+                if (isOn) {
+                    Toast.makeText(this@MainActivity, "Stop this bot before switching mode", Toast.LENGTH_LONG).show()
+                } else {
+                    val test = !isTest(prefs)
+                    // Testnet: Sepolia, ETH first and USDC second. Pretend: Base, USDC then ETH.
+                    prefs.edit().putBoolean("testnet", test)
+                        .putInt("chain", if (test) CHAINS.indexOfFirst { it.id == SEPOLIA } else 0)
+                        .putInt("money", if (test) 1 else 0).putInt("asset", if (test) 0 else 1).apply()
+                    recreate()
+                }
+            }
+        })
+
         // Buttons with a choice list: each one always shows what is selected.
         var chain = prefs.getInt("chain", 0)
         var money = prefs.getInt("money", 0)
@@ -309,7 +327,11 @@ class MainActivity : Activity() {
                 .setItems(names.toTypedArray()) { _, i -> onPick(i); labels() }.show()
         }
         chainPick.setOnClickListener {
-            choose("Blockchain", CHAINS.map { it.name }) { if (it != chain) { chain = it; money = 0; asset = 1 } }
+            val choices = CHAINS.filter { (it.id == SEPOLIA) == isTest(prefs) }
+            choose("Blockchain", choices.map { it.name }) {
+                val picked = CHAINS.indexOf(choices[it])
+                if (picked != chain) { chain = picked; money = 0; asset = 1 }
+            }
         }
         moneyPick.setOnClickListener { choose("First coin", CHAINS[chain].coins.map { it.name }) {
             if (it != money) { money = it; if (asset == it) asset = if (it == 0) 1 else 0 }
@@ -321,6 +343,7 @@ class MainActivity : Activity() {
         val stop = field("Stop-loss (optional)", "stop", number)
 
         val maxGas = field("Max gas per trade, in first coin (blank = no limit)", "maxgas", number)
+        val tradeSize = field("Amount per trade, in first coin (blank = default)", "size", number)
 
         load = {
             val x = Pair2(CHAINS[chain], CHAINS[chain].coins[asset], CHAINS[chain].coins[money])
@@ -328,6 +351,7 @@ class MainActivity : Activity() {
             sell.setText(prefs.getString(x.k("sell"), ""))
             stop.setText(prefs.getString(x.k("stop"), ""))
             maxGas.setText(prefs.getString(x.k("maxgas"), ""))
+            tradeSize.setText(prefs.getString(x.k("size"), ""))
         }
         load()
         editCoin = { x ->
@@ -342,6 +366,14 @@ class MainActivity : Activity() {
 
         fun save(): Boolean {
             val limit = maxGas.text.toString()
+            val sizeText = tradeSize.text.toString()
+            val size = sizeText.toDoubleOrNull()
+            // Testnet swaps are capped at 0.001 ETH.
+            val most = if (isTest(prefs)) 0.001 else 1_000_000.0
+            if (sizeText.isNotBlank() && (size == null || !(size > 0 && size <= most))) {
+                Toast.makeText(this, "Amount must be above 0, up to $most", Toast.LENGTH_LONG).show()
+                return false
+            }
             if (limit.isNotBlank() && (limit.toDoubleOrNull() ?: 0.0) <= 0) {
                 Toast.makeText(this, "Gas limit must be a positive number", Toast.LENGTH_SHORT).show()
                 return false
@@ -370,7 +402,7 @@ class MainActivity : Activity() {
                 prefs.edit().putInt(topKey(p.chain, p.money, p.coin), maxOf(top, x.level)).apply()
                 editLevel = null
                 prefs.edit().putString(x.k("buy"), "$b").putString(x.k("sell"), "$s")
-                    .putString(x.k("stop"), stopText).putString(x.k("maxgas"), limit).putBoolean(x.k("watch"), true).apply()
+                    .putString(x.k("stop"), stopText).putString(x.k("maxgas"), limit).putString(x.k("size"), sizeText).putBoolean(x.k("watch"), true).apply()
             }
             if (ok) showWatched()
             Toast.makeText(this, if (ok) "Saved" else "Need buy < sell, and any stop-loss below buy",

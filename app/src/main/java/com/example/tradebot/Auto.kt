@@ -32,7 +32,7 @@ object Auto {
     private const val CHAIN = 11155111L
     private const val RPC = "https://ethereum-sepolia-rpc.publicnode.com"
     private const val WETH = "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
-    private val AMOUNT = BigInteger("100000000000") // 0.0000001 ETH
+    private val AMOUNT = BigInteger("100000000000000") // 0.0001 ETH
     private const val DAILY_LIMIT = 10
 
     private fun prefs(c: Context) = c.getSharedPreferences("auto", Context.MODE_PRIVATE)
@@ -153,53 +153,123 @@ object Auto {
 
     private fun hex(s: String) = BigInteger(s.removePrefix("0x"), 16)
 
-    // buy = wrap ETH into WETH, sell = unwrap it. Call from a background thread.
+    // Uniswap v3 on Ethereum Sepolia.
+    private const val ROUTER = "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E"
+    private const val USDC = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+
+    private fun word(n: BigInteger) = n.toString(16).padStart(64, '0')
+    private fun word(address: String) = address.removePrefix("0x").lowercase().padStart(64, '0')
+
+    private fun balance(token: String, owner: String) =
+        hex(rpc("eth_call", JSONObject().put("to", token).put("data", "0x70a08231" + word(owner)), "latest"))
+
+    // Signs, sends and waits. Throws unless the network confirms success.
+    private fun transact(c: Context, what: String, to: String, data: String, value: BigInteger): String {
+        val me = wallet(c)
+        val call = JSONObject().put("from", me.address).put("to", to).put("data", data)
+            .put("value", "0x" + value.toString(16))
+        // A transaction that would fail is rejected here, before it is sent.
+        val gas = hex(rpc("eth_estimateGas", call)) * BigInteger.valueOf(3) / BigInteger.valueOf(2)
+        val nonce = hex(rpc("eth_getTransactionCount", me.address, "pending"))
+        val gasPrice = hex(rpc("eth_gasPrice")) * BigInteger.valueOf(12) / BigInteger.TEN
+        val signed = TransactionEncoder.signMessage(
+            RawTransaction.createTransaction(nonce, gasPrice, gas, to, value, data), CHAIN, me)
+        val hash = rpc("eth_sendRawTransaction", "0x" + signed.joinToString("") { "%02x".format(it) })
+        note(c, "$what sent, waiting: $hash")
+        for (attempt in 1..24) {
+            Thread.sleep(5_000)
+            val receipt = rpc("eth_getTransactionReceipt", hash)
+            if (receipt == "null") continue
+            if (JSONObject(receipt).getString("status") != "0x1") throw Exception("$what FAILED: $hash")
+            return hash
+        }
+        throw Exception("$what not confirmed yet: $hash")
+    }
+
+    // The pool fee tier that pays most, and what it would pay.
+    private fun best(c: Context, tokenIn: String, tokenOut: String, amount: BigInteger, value: BigInteger): Pair<Long, BigInteger> {
+        val me = wallet(c).address
+        return listOf(500L, 3000L, 10000L).mapNotNull { fee ->
+            runCatching {
+                val call = JSONObject().put("from", me).put("to", ROUTER)
+                    .put("data", swapData(tokenIn, tokenOut, fee, me, amount, BigInteger.ZERO))
+                    .put("value", "0x" + value.toString(16))
+                fee to hex(rpc("eth_call", call, "latest"))
+            }.getOrNull()
+        }.maxByOrNull { it.second } ?: throw Exception("No test pool could do this swap")
+    }
+
+    private fun swapData(tokenIn: String, tokenOut: String, fee: Long, me: String, amount: BigInteger, min: BigInteger) =
+        "0x04e45aaf" + word(tokenIn) + word(tokenOut) + word(BigInteger.valueOf(fee)) + word(me) +
+            word(amount) + word(min) + word(BigInteger.ZERO)
+
+    // Refuses more than 5% below the quote.
+    private fun swap(c: Context, what: String, tokenIn: String, tokenOut: String, amount: BigInteger, value: BigInteger): String {
+        val (fee, out) = best(c, tokenIn, tokenOut, amount, value)
+        val min = out * BigInteger.valueOf(95) / BigInteger.valueOf(100)
+        return transact(c, what, ROUTER, swapData(tokenIn, tokenOut, fee, wallet(c).address, amount, min), value)
+    }
+
+    fun isOn(c: Context) = prefs(c).getBoolean("on", false)
+
+    // What the Sepolia pool pays now: USDC units for 0.0001 ETH, or ETH units for some USDC.
+    fun quoteBuy(c: Context, wei: BigInteger) = best(c, WETH, USDC, wei, wei).second
+    fun quoteSell(c: Context, usdc: BigInteger): BigInteger {
+        // Quoting needs the router to be allowed to take the USDC.
+        val me = wallet(c).address
+        val allowed = hex(rpc("eth_call", JSONObject().put("to", USDC)
+            .put("data", "0xdd62ed3e" + word(me) + word(ROUTER)), "latest"))
+        if (allowed < usdc) transact(c, "Approve", USDC, "0x095ea7b3" + word(ROUTER) + word(usdc), BigInteger.ZERO)
+        return best(c, USDC, WETH, usdc, BigInteger.ZERO).second
+    }
+
+    private fun countTrade(c: Context) {
+        val p = prefs(c)
+        val today = LocalDate.now().toString()
+        val used = if (p.getString("day", "") == today) p.getInt("count", 0) else 0
+        if (used >= DAILY_LIMIT) throw Exception("Daily limit of $DAILY_LIMIT reached")
+        p.edit().putString("day", today).putInt("count", used + 1).apply()
+    }
+
+    // Swaps 0.0001 ETH for USDC and returns the USDC units received.
     @Synchronized
-    fun send(c: Context, buy: Boolean) {
+    fun buy(c: Context, wei: BigInteger = AMOUNT): BigInteger {
+        countTrade(c)
+        val me = wallet(c).address
+        val before = balance(USDC, me)
+        val hash = swap(c, "Buy USDC", WETH, USDC, wei, wei)
+        note(c, "Bought USDC, SUCCESS: $hash")
+        Thread.sleep(5_000)
+        return balance(USDC, me) - before
+    }
+
+    @Synchronized
+    fun sell(c: Context, amount: BigInteger) {
+        countTrade(c)
+        val me = wallet(c).address
+        val usdc = amount.min(balance(USDC, me))
+        if (usdc.signum() == 0) throw Exception("No test USDC to sell")
+        transact(c, "Approve", USDC, "0x095ea7b3" + word(ROUTER) + word(usdc), BigInteger.ZERO)
+        Thread.sleep(5_000)
+        swap(c, "Sell USDC", USDC, WETH, usdc, BigInteger.ZERO)
+        Thread.sleep(5_000)
+        val hash = transact(c, "Unwrap", WETH, "0x2e1a7d4d" + word(balance(WETH, me)), BigInteger.ZERO)
+        note(c, "Sold USDC for ETH, SUCCESS: $hash")
+    }
+
+    // The two "now" buttons in the menu.
+    fun send(c: Context, isBuy: Boolean) {
         try {
-            val p = prefs(c)
-            val today = LocalDate.now().toString()
-            val used = if (p.getString("day", "") == today) p.getInt("count", 0) else 0
-            if (used >= DAILY_LIMIT) throw Exception("Daily limit of $DAILY_LIMIT reached")
-            val me = wallet(c)
-            val nonce = hex(rpc("eth_getTransactionCount", me.address, "pending"))
-            val gasPrice = hex(rpc("eth_gasPrice")) * BigInteger.valueOf(12) / BigInteger.TEN
-            val data = if (buy) "0xd0e30db0" else "0x2e1a7d4d" + AMOUNT.toString(16).padStart(64, '0')
-            // Ask the network how much gas this needs, and add half as a margin.
-            // A transaction that would fail is rejected here, before it is sent.
-            val call = JSONObject().put("from", me.address).put("to", WETH).put("data", data)
-                .put("value", "0x" + (if (buy) AMOUNT else BigInteger.ZERO).toString(16))
-            val gasLimit = hex(rpc("eth_estimateGas", call)) * BigInteger.valueOf(3) / BigInteger.valueOf(2)
-            val tx = RawTransaction.createTransaction(nonce, gasPrice, gasLimit,
-                WETH, if (buy) AMOUNT else BigInteger.ZERO, data)
-            val signed = TransactionEncoder.signMessage(tx, CHAIN, me)
-            val hash = rpc("eth_sendRawTransaction", "0x" + signed.joinToString("") { "%02x".format(it) })
-            p.edit().putString("day", today).putInt("count", used + 1).apply()
-            val what = if (buy) "Wrap" else "Unwrap"
-            note(c, "$what sent, waiting: $hash")
-            // Report what really happened, not just that it was sent.
-            for (attempt in 1..18) {
-                Thread.sleep(5_000)
-                val receipt = rpc("eth_getTransactionReceipt", hash)
-                if (receipt == "null") continue
-                val ok = JSONObject(receipt).getString("status") == "0x1"
-                note(c, "$what ${if (ok) "SUCCESS" else "FAILED"}: $hash")
-                return
-            }
+            if (isBuy) buy(c) else sell(c, balance(USDC, wallet(c).address))
         } catch (e: Exception) {
             note(c, "Auto-sign error: ${e.message}")
         }
     }
 
-    // Called by the bot after a pretend trade.
-    fun onTrade(c: Context, buy: Boolean) {
-        if (prefs(c).getBoolean("on", false)) send(c, buy)
-    }
-
     fun menu(a: Activity) {
         val on = prefs(a).getBoolean("on", false)
         val items = arrayOf("Copy test wallet address", if (on) "Turn auto-sign OFF" else "Turn auto-sign ON",
-            "Wrap now (test)", "Unwrap now (test)", "Copy last result",
+            "Buy USDC now (0.0001 ETH)", "Sell USDC now", "Copy last result",
             "Fund bot with 0.001 ETH", "Withdraw to my wallet", "Back up bot wallet", "Restore bot wallet")
         fun copy(text: String) {
             a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("TradeBot", text))

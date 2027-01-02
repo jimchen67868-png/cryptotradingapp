@@ -18,6 +18,7 @@ class Coin(val name: String, val address: String, val decimals: Int, val size: D
 }
 // In every chain, coin 1 is the wrapped gas coin (used to price network fees).
 class Chain(val name: String, val id: Int, val coins: List<Coin>)
+const val SEPOLIA = 11155111
 
 val CHAINS = listOf(
     Chain("Base", 8453, listOf(
@@ -37,6 +38,11 @@ val CHAINS = listOf(
         Coin("BNB", "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", 18, 0.1, 3f),
         Coin("BTC (BTCB)", "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c", 18, 0.001, 0.02f),
         Coin("LTC (pegged)", "0x4338665CBB7B2485A8855A139b75D5e34AB0DB94", 18, 1.0, 20f),
+    )),
+    // Testnet: real swaps with test money. ETH is the first coin, USDC the second.
+    Chain("Sepolia testnet", SEPOLIA, listOf(
+        Coin("USDC", "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", 6, 0.1, 0f),
+        Coin("ETH", "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14", 18, 0.0001, 0f),
     )),
 )
 
@@ -61,7 +67,14 @@ fun Pair2.k(name: String) = "${name}_${chain.id}_${money.name}_${coin.name}" + i
 fun held(p: android.content.SharedPreferences, pair: Pair2) = p.getString(pair.k("eth"), "0")!!.toDouble()
 
 // Every possible pair on every blockchain. Watched and held ones are picked from these.
-fun pairsOf(p: android.content.SharedPreferences): List<Pair2> = CHAINS.flatMap { chain ->
+// Each bot is either on pretend money or on testnet.
+fun isTest(p: android.content.SharedPreferences) =
+    p.getBoolean("testnet", CHAINS[p.getInt("chain", 0)].id == SEPOLIA)
+
+// Only the pairs of the bot's current mode. allPairs has both.
+fun pairsOf(p: android.content.SharedPreferences) = allPairs(p).filter { (it.chain.id == SEPOLIA) == isTest(p) }
+
+fun allPairs(p: android.content.SharedPreferences): List<Pair2> = CHAINS.flatMap { chain ->
     chain.coins.flatMap { money -> chain.coins.filter { it != money }.flatMap { c -> (0..p.getInt(topKey(chain, money, c), 0)).map { Pair2(chain, c, money, it) } } }
 }
 
@@ -131,7 +144,7 @@ class BotService : Service() {
                             if (!running) break
                             if (!prefs.getBoolean(pair.k("watch"), false) && held(prefs, pair) == 0.0) continue
                             tag = "${pair.chain.name} "
-                            try { tick(pair) }
+                            try { if (pair.chain.id == SEPOLIA) tickTest(pair) else tick(pair) }
                             catch (e: InterruptedException) { running = false }
                             catch (e: Exception) { note("${pair.coin.name} error: ${e.message}") }
                         }
@@ -161,7 +174,7 @@ class BotService : Service() {
     private val rates = HashMap<String, Pair<Double, Double>>()
 
     private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
-        val key = "${chain.id} $sell $buy"
+        val key = "${chain.id} $sell $buy ${kotlin.math.log10(amount).toInt()}"
         rates[key]?.let { return it.first * amount to it.second }
         Thread.sleep(500) // stay under the rate limit
         val c = URL(BuildConfig.PROXY_URL + "/swap/allowance-holder/price?chainId=${chain.id}" +
@@ -197,7 +210,43 @@ class BotService : Service() {
             usdc.unit / pair.money.size
     }
 
+    private fun wei(eth: Double) = java.math.BigDecimal.valueOf(eth).movePointRight(18).toBigInteger()
+
+    // Same price triggers, but prices and swaps both come from Sepolia.
+    private fun tickTest(pair: Pair2) {
+        val size = prefs.getString(pair.k("size"), "")!!.toDoubleOrNull() ?: pair.money.size
+        if (pair.money.name != "ETH") { note("On testnet pick ETH first, USDC second"); return }
+        if (!Auto.isOn(this)) { note("Turn auto-sign ON for testnet trading"); return }
+        val buyBelow = prefs.getString(pair.k("buy"), "")!!.toDouble()
+        val sellAbove = prefs.getString(pair.k("sell"), "")!!.toDouble()
+        val stopLoss = prefs.getString(pair.k("stop"), "")!!.toDoubleOrNull() ?: 0.0
+        val amount = held(prefs, pair)
+        if (amount == 0.0) {
+            val price = size / (Auto.quoteBuy(this, wei(size)).toDouble() / pair.coin.unit)
+            note("USDC buy price %.8f ETH".format(price))
+            if (!prefs.getBoolean("paused", false) && price <= buyBelow && price > stopLoss) {
+                val got = Auto.buy(this, wei(size)).toDouble() / pair.coin.unit
+                prefs.edit().putString(pair.k("eth"), got.toString())
+                    .putFloat(pair.k("cost"), size.toFloat()).apply()
+                note("TESTNET BUY %.6f USDC".format(got))
+            }
+        } else {
+            val units = java.math.BigDecimal(amount * pair.coin.unit).toBigInteger()
+            val price = Auto.quoteSell(this, units).toDouble() / pair.money.unit / amount
+            val close = prefs.getBoolean(pair.k("close"), false)
+            prefs.edit().putFloat(pair.k("last"), price.toFloat()).apply()
+            note("USDC sell price %.8f ETH".format(price))
+            if (close || price >= sellAbove || price <= stopLoss) {
+                Auto.sell(this, units)
+                prefs.edit().putString(pair.k("eth"), "0").putFloat(pair.k("cost"), 0f).apply()
+                if (close) prefs.edit().remove(pair.k("close")).putBoolean(pair.k("watch"), false).apply()
+                note("TESTNET SELL done")
+            }
+        }
+    }
+
     private fun tick(pair: Pair2) {
+        val size = prefs.getString(pair.k("size"), "")!!.toDoubleOrNull() ?: pair.money.size
         val buyBelow = prefs.getString(pair.k("buy"), "")!!.toDouble()
         val sellAbove = prefs.getString(pair.k("sell"), "")!!.toDouble()
         val stopLoss = prefs.getString(pair.k("stop"), "")!!.toDoubleOrNull() ?: 0.0 // blank = none
@@ -214,17 +263,16 @@ class BotService : Service() {
         val money = pair.money.name
 
         if (amountHeld == 0.0) {
-            val (amount, fee) = quote(pair.chain, pair.money.address, pair.coin.address, pair.money.size * pair.money.unit)
+            val (amount, fee) = quote(pair.chain, pair.money.address, pair.coin.address, size * pair.money.unit)
             val got = amount / pair.coin.unit
-            val price = pair.money.size / got
+            val price = size / got
             val gas = gasCost(pair, fee, price)
             note("${pair.coin.name} buy price %.4f $money".format(price))
             if (!prefs.getBoolean("paused", false) && price <= buyBelow && price > stopLoss &&
-                dayPnl > -pair.money.maxLoss && cash >= (pair.money.size + gas) * usdRate(pair)) {
+                dayPnl > -maxOf(pair.money.maxLoss, size / 5) && cash >= (size + gas) * usdRate(pair)) {
                 if (gas > maxGas) note("${pair.coin.name} buy skipped: gas %.6f over limit".format(gas))
                 else {
-                    usdCost = (pair.money.size + gas) * usdRate(pair); walletChange = -usdCost; amountHeld = got; cost = pair.money.size + gas
-                    Auto.onTrade(this, true)
+                    usdCost = (size + gas) * usdRate(pair); walletChange = -usdCost; amountHeld = got; cost = size + gas
                     note("PAPER BUY %.8f ${pair.coin.name}, gas %.6f $money".format(got, gas))
                 }
             }
@@ -243,7 +291,6 @@ class BotService : Service() {
                 // A closed order is removed, so it doesn't buy straight back.
                 if (close) prefs.edit().remove(pair.k("close")).putBoolean(pair.k("watch"), false).apply()
                 walletChange = (value - gas) * usdRate(pair); usdCost = 0.0; dayPnl += value - gas - cost
-                Auto.onTrade(this, false)
                 note("PAPER SELL ${pair.coin.name}, profit/loss %.6f $money".format(value - gas - cost))
                 amountHeld = 0.0; cost = 0.0
             }
