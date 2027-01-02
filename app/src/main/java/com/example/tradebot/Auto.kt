@@ -221,11 +221,19 @@ object Auto {
                     if (owner.isEmpty() || topic.isEmpty()) {
                         Toast.makeText(a, "Connect your wallet first", Toast.LENGTH_LONG).show()
                     } else if (i == 5) {
-                        try {
-                            Wallet.fund(topic, owner, wallet(a).address,
-                                { a.runOnUiThread { Toast.makeText(a, "Approve in your wallet app", Toast.LENGTH_LONG).show() } },
-                                fail)
-                        } catch (e: Exception) { note(a, "Fund error: ${e.message}") }
+                        if (!mine.getString("accounts", "")!!.contains("eip155:11155111:")) {
+                            note(a, "Your wallet did not approve Sepolia. Turn on testnets, then reconnect.")
+                        } else AlertDialog.Builder(a).setTitle("Fund on SEPOLIA only")
+                            .setMessage("Your wallet must show Sepolia before you approve. " +
+                                "If it shows Ethereum Mainnet or any other network, REJECT it.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Send request") { _, _ ->
+                                try {
+                                    Wallet.fund(topic, owner, wallet(a).address,
+                                        { a.runOnUiThread { Toast.makeText(a, "Check it says Sepolia", Toast.LENGTH_LONG).show() } },
+                                        fail)
+                                } catch (e: Exception) { note(a, "Fund error: ${e.message}") }
+                            }.show()
                     } else {
                         AlertDialog.Builder(a).setTitle("Withdraw all Sepolia ETH?").setMessage("To $owner")
                             .setNegativeButton("Cancel", null)

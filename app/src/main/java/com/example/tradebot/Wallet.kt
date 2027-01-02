@@ -89,7 +89,7 @@ object Wallet {
 
     // Asks your wallet to send 0.001 Sepolia ETH to the bot wallet. You approve it there.
     fun fund(topic: String, from: String, to: String, onSent: () -> Unit, onFail: (String) -> Unit) {
-        val tx = """[{"from":"$from","to":"$to","value":"0x38d7ea4c68000"}]"""
+        val tx = """[{"chainId":"0xaa36a7","from":"$from","to":"$to","value":"0x38d7ea4c68000"}]"""
         SignClient.request(
             Sign.Params.Request(sessionTopic = topic, method = "eth_sendTransaction", params = tx, chainId = "eip155:11155111"),
             onSuccess = { _: Sign.Model.SentRequest -> onSent() },
@@ -99,7 +99,7 @@ object Wallet {
 
     // Testnet only: wraps 0.0000001 test ETH into WETH. The wallet asks you to approve it.
     fun testWrap(topic: String, address: String, onSent: () -> Unit, onFail: (String) -> Unit) {
-        val tx = """[{"from":"$address","to":"0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",""" +
+        val tx = """[{"chainId":"0xaa36a7","from":"$address","to":"0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",""" +
             """"value":"0x174876e800","data":"0xd0e30db0"}]"""
         SignClient.request(
             Sign.Params.Request(sessionTopic = topic, method = "eth_sendTransaction", params = tx, chainId = "eip155:11155111"),
