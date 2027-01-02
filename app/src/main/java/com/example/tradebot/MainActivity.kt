@@ -14,6 +14,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var watched: LinearLayout
     private lateinit var walletButton: Button
+    private var editLevel: Pair2? = null // the order being edited, if any
+    private var shown = ""
     // Puts a watched coin and its saved numbers back into the form.
     private lateinit var editCoin: (Pair2) -> Unit
 
@@ -64,31 +66,62 @@ class MainActivity : Activity() {
 
     // One row per watched coin: its prices and a delete button.
     private fun showWatched() {
-        watched.removeAllViews()
         val list = pairsOf(prefs).filter { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }
+        val rows = list.map { x ->
+            val stop = prefs.getString(x.k("stop"), "")!!.ifBlank { "none" }
+            val amount = held(prefs, x)
+            val last = prefs.getFloat(x.k("last"), 0f)
+            val position = when {
+                amount == 0.0 -> "No position, waiting to buy"
+                last == 0f -> "OPEN %.8f, price pending".format(amount)
+                else -> "OPEN %.8f, P/L %.6f %s".format(amount,
+                    amount * last - prefs.getFloat(x.k("cost"), 0f), x.money.name)
+            } + if (prefs.getBoolean(x.k("close"), false)) " (closing...)" else ""
+            "${x.chain.name}: ${x.coin.name}/${x.money.name} #${x.level + 1}\n" +
+                "Buy ${prefs.getString(x.k("buy"), "")}  Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop\n$position"
+        }
+        // Redraw only when something changed, so taps aren't interrupted.
+        val now = "list" + rows.joinToString()
+        if (now == shown) return
+        shown = now
+        watched.removeAllViews()
         watched.addView(TextView(this).apply {
-            text = if (list.isEmpty()) "No watched coins" else "Watched coins"
+            text = if (list.isEmpty()) "No price orders" else "Price orders and positions"
             textSize = 16f
         })
-        for (x in list) {
+        list.forEachIndexed { n, x ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 16, 0, 16) }
             val buttons = LinearLayout(this)
-            val stop = prefs.getString(x.k("stop"), "")!!.ifBlank { "none" }
-            row.addView(TextView(this).apply {
-                text = "${x.chain.name}: ${x.coin.name}/${x.money.name}\nBuy ${prefs.getString(x.k("buy"), "")}  " +
-                    "Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop"
-            textSize = 16f
-            })
-            buttons.addView(Button(this).apply { text = "Chart"; setOnClickListener {
+            row.addView(TextView(this).apply { text = rows[n]; textSize = 16f })
+            fun add(label: String, onTap: () -> Unit) =
+                buttons.addView(Button(this).apply { text = label; setOnClickListener { onTap() } })
+            add("Chart") {
                 chart(x, prefs.getString(x.k("buy"), "")!!, prefs.getString(x.k("sell"), "")!!,
                     prefs.getString(x.k("stop"), "")!!)
-            } })
-            buttons.addView(Button(this).apply { text = "Edit"; setOnClickListener { editCoin(x) } })
-            buttons.addView(Button(this).apply { text = "Delete"; setOnClickListener { delete(x) } })
-            row.addView(buttons)
+            }
+            add("Edit") { editCoin(x) }
+            if (held(prefs, x) > 0) add("Close") { close(x) }
+            add("Delete") { delete(x) }
+            row.addView(android.widget.HorizontalScrollView(this).apply { addView(buttons) })
             watched.addView(row)
         }
     }
+
+    // Sells one open position at the current price. The running bot does the sale.
+    private fun close(x: Pair2) {
+        if (!isOn) {
+            Toast.makeText(this, "Tap Start bot first, then Close", Toast.LENGTH_LONG).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Close this trade?")
+            .setMessage("Sells at the current price on the next check and removes this order.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Close trade") { _, _ ->
+                prefs.edit().putBoolean(x.k("close"), true).apply()
+                showWatched()
+            }.show()
+    }
+
 
     private fun geckoId(coin: String) = when (coin) {
         "USDC" -> null
@@ -203,7 +236,7 @@ class MainActivity : Activity() {
                 val e = prefs.edit()
                 if (holding) app.edit().putFloat("wallet",
                     app.getFloat("wallet", 1000f) + prefs.getFloat(x.k("usd"), 0f)).apply()
-                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas", "usd")) e.remove(x.k(n))
+                for (n in listOf("watch", "eth", "cost", "buy", "sell", "stop", "maxgas", "usd", "close", "last")) e.remove(x.k(n))
                 e.apply()
                 showWatched()
             }.show()
@@ -213,6 +246,7 @@ class MainActivity : Activity() {
         override fun run() {
             loadUsd()
             showWallet()
+            showWatched()
             status.text = buildString {
                 appendLine("PAPER TRADING")
                 appendLine(if (isOn) "Bot ${app.getInt("slot", 0) + 1} running" else "Bot ${app.getInt("slot", 0) + 1} stopped")
@@ -297,6 +331,7 @@ class MainActivity : Activity() {
         }
         load()
         editCoin = { x ->
+            editLevel = x
             chain = CHAINS.indexOf(x.chain)
             money = x.chain.coins.indexOf(x.money)
             asset = x.chain.coins.indexOf(x.coin)
@@ -322,7 +357,18 @@ class MainActivity : Activity() {
             val ok = b != null && s != null && l != null && (stopText.isBlank() || l > 0) && l < b && b < s
             if (ok) {
                 prefs.edit().putInt("chain", chain).putInt("money", money).putInt("asset", asset).apply()
-                val x = pairOf(prefs)
+                val p = pairOf(prefs)
+                val top = prefs.getInt(topKey(p.chain, p.money, p.coin), 0)
+                // One past the top is always free, so there is no limit.
+                val all = (0..top + 1).map { Pair2(p.chain, p.coin, p.money, it) }
+                fun used(o: Pair2) = prefs.getBoolean(o.k("watch"), false) || held(prefs, o) > 0
+                // Update the edited or identical order; otherwise add another.
+                val x = all.firstOrNull { editLevel?.k("buy") == it.k("buy") }
+                    ?: all.firstOrNull {
+                        used(it) && prefs.getString(it.k("buy"), "") == "$b" && prefs.getString(it.k("sell"), "") == "$s"
+                    } ?: all.first { !used(it) }
+                prefs.edit().putInt(topKey(p.chain, p.money, p.coin), maxOf(top, x.level)).apply()
+                editLevel = null
                 prefs.edit().putString(x.k("buy"), "$b").putString(x.k("sell"), "$s")
                     .putString(x.k("stop"), stopText).putString(x.k("maxgas"), limit).putBoolean(x.k("watch"), true).apply()
             }
@@ -395,7 +441,9 @@ class MainActivity : Activity() {
         }
         button("Save and watch this coin") { save() }
         button("Start bot") {
-            if (save()) {
+            if (pairsOf(prefs).none { prefs.getBoolean(it.k("watch"), false) || held(prefs, it) > 0 }) {
+                Toast.makeText(this, "Save a price order first", Toast.LENGTH_SHORT).show()
+            } else {
                 prefs.edit().putBoolean("on", true).apply()
                 startForegroundService(Intent(this, BotService::class.java))
             }

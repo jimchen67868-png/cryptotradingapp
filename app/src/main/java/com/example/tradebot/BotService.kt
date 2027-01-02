@@ -41,7 +41,10 @@ val CHAINS = listOf(
 )
 
 // money = first coin (what you hold and count profit in), coin = second coin.
-class Pair2(val chain: Chain, val coin: Coin, val money: Coin) {
+// level = which of a coin's price orders this is.
+// Highest order number used so far for a coin.
+fun topKey(chain: Chain, money: Coin, coin: Coin) = "top_${chain.id}_${money.name}_${coin.name}"
+class Pair2(val chain: Chain, val coin: Coin, val money: Coin, val level: Int = 0) {
     val moneyKey get() = "${chain.id}_${money.name}"
 }
 fun pairOf(prefs: android.content.SharedPreferences): Pair2 {
@@ -54,12 +57,12 @@ const val BOTS = 3
 fun botFile(slot: Int) = if (slot == 0) "bot" else "bot$slot"
 
 // Settings and holdings are stored per blockchain, first coin and second coin.
-fun Pair2.k(name: String) = "${name}_${chain.id}_${money.name}_${coin.name}"
+fun Pair2.k(name: String) = "${name}_${chain.id}_${money.name}_${coin.name}" + if (level == 0) "" else "_$level"
 fun held(p: android.content.SharedPreferences, pair: Pair2) = p.getString(pair.k("eth"), "0")!!.toDouble()
 
 // Every possible pair on every blockchain. Watched and held ones are picked from these.
 fun pairsOf(p: android.content.SharedPreferences): List<Pair2> = CHAINS.flatMap { chain ->
-    chain.coins.flatMap { money -> chain.coins.filter { it != money }.map { Pair2(chain, it, money) } }
+    chain.coins.flatMap { money -> chain.coins.filter { it != money }.flatMap { c -> (0..p.getInt(topKey(chain, money, c), 0)).map { Pair2(chain, c, money, it) } } }
 }
 
 // Moves settings and any open trade saved by the one-coin version.
@@ -222,10 +225,14 @@ class BotService : Service() {
             val price = value / amountHeld
             val gas = gasCost(pair, fee, price)
             note("${pair.coin.name} sell price %.4f $money".format(price))
-            // The gas limit never blocks a stop-loss.
-            if (price > stopLoss && price >= sellAbove && gas > maxGas) {
+            val close = prefs.getBoolean(pair.k("close"), false)
+            prefs.edit().putFloat(pair.k("last"), price.toFloat()).apply()
+            // The gas limit never blocks a stop-loss or Close trade.
+            if (!close && price > stopLoss && price >= sellAbove && gas > maxGas) {
                 note("${pair.coin.name} sell skipped: gas %.6f over limit".format(gas))
-            } else if (price >= sellAbove || price <= stopLoss) {
+            } else if (close || price >= sellAbove || price <= stopLoss) {
+                // A closed order is removed, so it doesn't buy straight back.
+                if (close) prefs.edit().remove(pair.k("close")).putBoolean(pair.k("watch"), false).apply()
                 walletChange = (value - gas) * usdRate(pair); usdCost = 0.0; dayPnl += value - gas - cost
                 Auto.onTrade(this, false)
                 note("PAPER SELL ${pair.coin.name}, profit/loss %.6f $money".format(value - gas - cost))
