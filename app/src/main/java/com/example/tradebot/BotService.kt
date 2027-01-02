@@ -122,6 +122,7 @@ class BotService : Service() {
             startWallet(this)
             worker = thread {
                 while (running) {
+                    rates.clear() // fresh prices every round
                     for (slot in 0 until BOTS) {
                         prefs = getSharedPreferences(botFile(slot), MODE_PRIVATE)
                         if (!prefs.getBoolean("on", false)) continue
@@ -130,7 +131,7 @@ class BotService : Service() {
                             if (!running) break
                             if (!prefs.getBoolean(pair.k("watch"), false) && held(prefs, pair) == 0.0) continue
                             tag = "${pair.chain.name} "
-                            try { tick(pair); Thread.sleep(500) } // stay under the rate limit
+                            try { tick(pair) }
                             catch (e: InterruptedException) { running = false }
                             catch (e: Exception) { note("${pair.coin.name} error: ${e.message}") }
                         }
@@ -156,7 +157,13 @@ class BotService : Service() {
         prefs.edit().putString("log", (listOf("$time $tag$msg") + old).joinToString("\n")).apply()
     }
 
+    // Price per unit and network fee, fetched once per round for each coin and direction.
+    private val rates = HashMap<String, Pair<Double, Double>>()
+
     private fun quote(chain: Chain, sell: String, buy: String, amount: Double): Pair<Double, Double> {
+        val key = "${chain.id} $sell $buy"
+        rates[key]?.let { return it.first * amount to it.second }
+        Thread.sleep(500) // stay under the rate limit
         val c = URL(BuildConfig.PROXY_URL + "/swap/allowance-holder/price?chainId=${chain.id}" +
             "&sellToken=$sell&buyToken=$buy&sellAmount=${java.math.BigDecimal(amount).toBigInteger()}")
             .openConnection() as HttpURLConnection
@@ -167,7 +174,9 @@ class BotService : Service() {
         if (!j.optBoolean("liquidityAvailable")) throw Exception("No liquidity")
         // Estimated network fee in the gas coin. Refuse to trade without it.
         val fee = j.getString("totalNetworkFee").toDouble() / 1e18
-        return j.getString("buyAmount").toDouble() to fee
+        val out = j.getString("buyAmount").toDouble()
+        rates[key] = out / amount to fee
+        return out to fee
     }
 
     // Network fee (paid in the chain's gas coin) converted to the first coin.
