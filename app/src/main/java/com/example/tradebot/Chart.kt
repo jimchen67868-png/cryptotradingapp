@@ -31,7 +31,7 @@ class Chart(context: Context, private val prices: List<Float>, private val level
         for ((name, v) in levels) {
             paint.color = when (name) { "Buy" -> Color.GREEN; "Sell" -> Color.YELLOW; else -> Color.RED }
             canvas.drawLine(20f, y(v), width - 20f, y(v), paint)
-            canvas.drawText("$name $v", 20f, y(v) - 8f, paint)
+            canvas.drawText("$name ${plain("$v")}", 20f, y(v) - 8f, paint)
         }
         paint.color = Color.CYAN
         val step = (width - 40f) / maxOf(prices.size - 1, 1)
@@ -44,8 +44,11 @@ class Chart(context: Context, private val prices: List<Float>, private val level
             canvas.drawLine(x, 40f, x, height - 20f, paint)
             canvas.drawCircle(x, y(prices[picked]), 10f, paint)
             val hours = 24f * (prices.size - 1 - picked) / maxOf(prices.size - 1, 1)
-            val label = "${prices[picked]}  (%.1f h ago)".format(hours)
+            val label = "${plain("${prices[picked]}")}  (${"%.1f".format(hours)} h ago)"
             canvas.drawText(label, (x - paint.measureText(label) / 2).coerceIn(0f, maxOf(0f, width - paint.measureText(label))), 32f, paint)
         }
     }
 }
+
+// 2.6E-5 -> 0.000026. Text that isn't a number is left as it is.
+fun plain(s: String): String = s.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: s

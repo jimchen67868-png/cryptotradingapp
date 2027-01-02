@@ -78,7 +78,7 @@ class MainActivity : Activity() {
                     amount * last - prefs.getFloat(x.k("cost"), 0f), x.money.name)
             } + if (prefs.getBoolean(x.k("close"), false)) " (closing...)" else ""
             "${x.chain.name}: ${x.coin.name}/${x.money.name} #${x.level + 1}\n" +
-                "Buy ${prefs.getString(x.k("buy"), "")}  Sell ${prefs.getString(x.k("sell"), "")}  Stop $stop\n" +
+                "Buy ${plain(prefs.getString(x.k("buy"), "")!!)}  Sell ${plain(prefs.getString(x.k("sell"), "")!!)}  Stop ${plain(stop)}\n" +
                 "Amount ${prefs.getString(x.k("size"), "")!!.ifBlank { x.money.size.toString() }} ${x.money.name}\n$position"
         }
         // Redraw only when something changed, so taps aren't interrupted.
@@ -214,8 +214,8 @@ class MainActivity : Activity() {
                 if (prices == null || prices.size < 2) {
                     dialog.setMessage(result.exceptionOrNull()?.message ?: "No chart data")
                 } else {
-                    dialog.setMessage("Last ${prices.last()}  Low ${prices.minOrNull()}  " +
-                        "High ${prices.maxOrNull()}\nData provided by CoinGecko")
+                    dialog.setMessage("Last ${plain("${prices.last()}")}  Low ${plain("${prices.minOrNull()}")}  " +
+                        "High ${plain("${prices.maxOrNull()}")}\nData provided by CoinGecko")
                         .setView(Chart(this, prices, levels))
                 }
                 dialog.show()
@@ -347,9 +347,9 @@ class MainActivity : Activity() {
 
         load = {
             val x = Pair2(CHAINS[chain], CHAINS[chain].coins[asset], CHAINS[chain].coins[money])
-            buy.setText(prefs.getString(x.k("buy"), ""))
-            sell.setText(prefs.getString(x.k("sell"), ""))
-            stop.setText(prefs.getString(x.k("stop"), ""))
+            buy.setText(plain(prefs.getString(x.k("buy"), "")!!))
+            sell.setText(plain(prefs.getString(x.k("sell"), "")!!))
+            stop.setText(plain(prefs.getString(x.k("stop"), "")!!))
             maxGas.setText(prefs.getString(x.k("maxgas"), ""))
             tradeSize.setText(prefs.getString(x.k("size"), ""))
         }
