@@ -101,12 +101,27 @@ object Auto {
             val nonce = hex(rpc("eth_getTransactionCount", me.address, "pending"))
             val gasPrice = hex(rpc("eth_gasPrice")) * BigInteger.valueOf(12) / BigInteger.TEN
             val data = if (buy) "0xd0e30db0" else "0x2e1a7d4d" + AMOUNT.toString(16).padStart(64, '0')
-            val tx = RawTransaction.createTransaction(nonce, gasPrice, BigInteger.valueOf(60_000),
+            // Ask the network how much gas this needs, and add half as a margin.
+            // A transaction that would fail is rejected here, before it is sent.
+            val call = JSONObject().put("from", me.address).put("to", WETH).put("data", data)
+                .put("value", "0x" + (if (buy) AMOUNT else BigInteger.ZERO).toString(16))
+            val gasLimit = hex(rpc("eth_estimateGas", call)) * BigInteger.valueOf(3) / BigInteger.valueOf(2)
+            val tx = RawTransaction.createTransaction(nonce, gasPrice, gasLimit,
                 WETH, if (buy) AMOUNT else BigInteger.ZERO, data)
             val signed = TransactionEncoder.signMessage(tx, CHAIN, me)
             val hash = rpc("eth_sendRawTransaction", "0x" + signed.joinToString("") { "%02x".format(it) })
             p.edit().putString("day", today).putInt("count", used + 1).apply()
-            note(c, (if (buy) "Wrapped" else "Unwrapped") + " 0.0000001 ETH: $hash")
+            val what = if (buy) "Wrap" else "Unwrap"
+            note(c, "$what sent, waiting: $hash")
+            // Report what really happened, not just that it was sent.
+            for (attempt in 1..18) {
+                Thread.sleep(5_000)
+                val receipt = rpc("eth_getTransactionReceipt", hash)
+                if (receipt == "null") continue
+                val ok = JSONObject(receipt).getString("status") == "0x1"
+                note(c, "$what ${if (ok) "SUCCESS" else "FAILED"}: $hash")
+                return
+            }
         } catch (e: Exception) {
             note(c, "Auto-sign error: ${e.message}")
         }
