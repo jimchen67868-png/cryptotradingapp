@@ -87,6 +87,16 @@ object Wallet {
     fun disconnect(topic: String) =
         SignClient.disconnect(Sign.Params.Disconnect(topic), onSuccess = {}, onError = {})
 
+    // Asks your wallet to send 0.001 Sepolia ETH to the bot wallet. You approve it there.
+    fun fund(topic: String, from: String, to: String, onSent: () -> Unit, onFail: (String) -> Unit) {
+        val tx = """[{"from":"$from","to":"$to","value":"0x38d7ea4c68000"}]"""
+        SignClient.request(
+            Sign.Params.Request(sessionTopic = topic, method = "eth_sendTransaction", params = tx, chainId = "eip155:11155111"),
+            onSuccess = { _: Sign.Model.SentRequest -> onSent() },
+            onError = { onFail(it.throwable.message ?: "Request failed") }
+        )
+    }
+
     // Testnet only: wraps 0.0000001 test ETH into WETH. The wallet asks you to approve it.
     fun testWrap(topic: String, address: String, onSent: () -> Unit, onFail: (String) -> Unit) {
         val tx = """[{"from":"$address","to":"0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",""" +

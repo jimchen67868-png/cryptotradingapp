@@ -52,24 +52,88 @@ object Auto {
         }.generateKey()
     }
 
+    private fun store(c: Context, secret: ByteArray) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, lockKey()) }
+        prefs(c).edit().putString("key", Base64.encodeToString(cipher.doFinal(secret), Base64.NO_WRAP))
+            .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).apply()
+    }
+
     // The test wallet is made on this phone. Only its encrypted key is stored.
     @Synchronized
-    private fun wallet(c: Context): Credentials {
+    private fun secret(c: Context): ByteArray {
         val p = prefs(c)
         val saved = p.getString("key", null)
-        val secret: ByteArray
-        if (saved == null) {
-            secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, lockKey()) }
-            p.edit().putString("key", Base64.encodeToString(cipher.doFinal(secret), Base64.NO_WRAP))
-                .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).apply()
-        } else {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, lockKey(),
-                GCMParameterSpec(128, Base64.decode(p.getString("iv", ""), Base64.NO_WRAP)))
-            secret = cipher.doFinal(Base64.decode(saved, Base64.NO_WRAP))
+            ?: return ByteArray(32).also { SecureRandom().nextBytes(it); store(c, it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, lockKey(),
+            GCMParameterSpec(128, Base64.decode(p.getString("iv", ""), Base64.NO_WRAP)))
+        return cipher.doFinal(Base64.decode(saved, Base64.NO_WRAP))
+    }
+
+    private fun wallet(c: Context) = Credentials.create(ECKeyPair.create(BigInteger(1, secret(c))))
+
+    // Backup code = "TB1:" + salt + iv + the key encrypted with your password.
+    private fun passwordCipher(mode: Int, password: String, salt: ByteArray, iv: ByteArray): Cipher {
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 600_000, 256)
+        val bytes = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, javax.crypto.spec.SecretKeySpec(bytes, "AES"), GCMParameterSpec(128, iv))
         }
-        return Credentials.create(ECKeyPair.create(BigInteger(1, secret)))
+    }
+
+    private fun backup(c: Context, password: String): String {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val locked = passwordCipher(Cipher.ENCRYPT_MODE, password, salt, iv).doFinal(secret(c))
+        return "TB1:" + Base64.encodeToString(salt + iv + locked, Base64.NO_WRAP)
+    }
+
+    private fun restore(c: Context, code: String, password: String) {
+        require(code.startsWith("TB1:")) { "Not a backup code" }
+        val all = Base64.decode(code.removePrefix("TB1:"), Base64.NO_WRAP)
+        val key = passwordCipher(Cipher.DECRYPT_MODE, password, all.copyOfRange(0, 16), all.copyOfRange(16, 28))
+            .doFinal(all.copyOfRange(28, all.size))
+        store(c, key)
+    }
+
+    // Sends the bot wallet's Sepolia ETH to your connected wallet, keeping back the gas.
+    @Synchronized
+    private fun withdraw(c: Context, to: String) {
+        try {
+            val me = wallet(c)
+            val balance = hex(rpc("eth_getBalance", me.address, "latest"))
+            val gasPrice = hex(rpc("eth_gasPrice")) * BigInteger.valueOf(12) / BigInteger.TEN
+            val call = JSONObject().put("from", me.address).put("to", to).put("value", "0x1")
+            val gas = hex(rpc("eth_estimateGas", call)) * BigInteger.valueOf(3) / BigInteger.valueOf(2)
+            val value = balance - gas * gasPrice
+            if (value.signum() <= 0) throw Exception("Nothing to withdraw")
+            val nonce = hex(rpc("eth_getTransactionCount", me.address, "pending"))
+            val signed = TransactionEncoder.signMessage(
+                RawTransaction.createTransaction(nonce, gasPrice, gas, to, value, ""), CHAIN, me)
+            val hash = rpc("eth_sendRawTransaction", "0x" + signed.joinToString("") { "%02x".format(it) })
+            note(c, "Withdraw sent, check on Sepolia: $hash")
+        } catch (e: Exception) {
+            note(c, "Withdraw error: ${e.message}")
+        }
+    }
+
+    // A dialog with password (and optionally backup code) boxes.
+    private fun ask(a: Activity, title: String, message: String, withCode: Boolean, done: (String, String) -> Unit) {
+        val box = android.widget.LinearLayout(a).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        val code = android.widget.EditText(a).apply { hint = "Paste backup code" }
+        if (withCode) box.addView(code)
+        val pass = android.widget.EditText(a).apply {
+            hint = "Password (10+ characters)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(pass)
+        AlertDialog.Builder(a).setTitle(title).setMessage(message).setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("OK") { _, _ ->
+                val password = pass.text.toString()
+                if (password.length < 10) Toast.makeText(a, "Use at least 10 characters", Toast.LENGTH_LONG).show()
+                else done(code.text.toString().trim(), password)
+            }.show()
     }
 
     private fun rpc(method: String, vararg params: Any): String {
@@ -135,7 +199,8 @@ object Auto {
     fun menu(a: Activity) {
         val on = prefs(a).getBoolean("on", false)
         val items = arrayOf("Copy test wallet address", if (on) "Turn auto-sign OFF" else "Turn auto-sign ON",
-            "Wrap now (test)", "Unwrap now (test)", "Copy last result")
+            "Wrap now (test)", "Unwrap now (test)", "Copy last result",
+            "Fund bot with 0.001 ETH", "Withdraw to my wallet", "Back up bot wallet", "Restore bot wallet")
         fun copy(text: String) {
             a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("TradeBot", text))
             Toast.makeText(a, "Copied", Toast.LENGTH_SHORT).show()
@@ -147,6 +212,40 @@ object Auto {
                 2 -> thread { send(a.applicationContext, true) }
                 3 -> thread { send(a.applicationContext, false) }
                 4 -> copy(prefs(a).getString("last", "")!!)
+                5, 6 -> {
+                    val app = a.getSharedPreferences("app", Context.MODE_PRIVATE)
+                    val mine = a.getSharedPreferences(botFile(app.getInt("slot", 0)), Context.MODE_PRIVATE)
+                    val owner = mine.getString("address", "")!!
+                    val topic = mine.getString("topic", "")!!
+                    val fail = { msg: String -> note(a, msg); Unit }
+                    if (owner.isEmpty() || topic.isEmpty()) {
+                        Toast.makeText(a, "Connect your wallet first", Toast.LENGTH_LONG).show()
+                    } else if (i == 5) {
+                        try {
+                            Wallet.fund(topic, owner, wallet(a).address,
+                                { a.runOnUiThread { Toast.makeText(a, "Approve in your wallet app", Toast.LENGTH_LONG).show() } },
+                                fail)
+                        } catch (e: Exception) { note(a, "Fund error: ${e.message}") }
+                    } else {
+                        AlertDialog.Builder(a).setTitle("Withdraw all Sepolia ETH?").setMessage("To $owner")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Withdraw") { _, _ ->
+                                prefs(a).edit().putBoolean("on", false).apply()
+                                thread { withdraw(a.applicationContext, owner) }
+                            }.show()
+                    }
+                }
+                7 -> ask(a, "Back up bot wallet",
+                    "Save the code and password somewhere safe. Anyone with both controls the bot wallet.", false) { _, pw ->
+                    try { copy(backup(a, pw)) } catch (e: Exception) { note(a, "Backup error: ${e.message}") }
+                }
+                8 -> ask(a, "Restore bot wallet",
+                    "This replaces the current bot wallet. Back it up or withdraw first.", true) { code, pw ->
+                    try {
+                        restore(a, code, pw)
+                        note(a, "Restored " + wallet(a).address)
+                    } catch (e: Exception) { note(a, "Restore failed: wrong password or code") }
+                }
             }
         }.show()
     }
